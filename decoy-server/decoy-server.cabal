@@ -57,6 +57,7 @@ executable decoy
 
     hs-source-dirs:   app
     default-language: GHC2021
+    ghc-options:      -threaded
 
 test-suite decoy-test
     import:           warnings
@@ -66,6 +67,7 @@ test-suite decoy-test
     type:             exitcode-stdio-1.0
     hs-source-dirs:   test
     main-is:          Main.hs
+    ghc-options:      -threaded
     build-depends:
         base,
         decoy-server,
@@ -76,4 +78,5 @@ test-suite decoy-test
         text,
         aeson,
         aeson-diff,
-        aeson-qq
+        aeson-qq,
+        containers

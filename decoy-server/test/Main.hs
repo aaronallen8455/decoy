@@ -7,6 +7,8 @@ import           Data.Aeson.Patch
 import           Data.Aeson.Pointer
 import           Data.Aeson.QQ
 import           Data.Either
+import           Data.Foldable (for_)
+import qualified Data.Map.Strict as M
 import           Test.Tasty
 import           Test.Tasty.HUnit
 import           Network.HTTP.Simple
@@ -37,6 +39,8 @@ tests dc = testGroup "Tests"
   , testCase "Empty component" emptyComponent
   , testCase "Header rules" headerMatch
   , testCase "Rules file" rulesFile
+  , testCase "Capture body via request" captureRequestByRequest
+  , testCase "Capture body via API" (captureRequestByApi dc)
   -- TODO reset endpoint
   ]
 
@@ -253,3 +257,67 @@ rulesFile :: Assertion
 rulesFile = do
   resp <- httpBS "GET http://localhost:9000/path/of/righteousness"
   getResponseBody resp @?= "hey"
+
+captureRequestByRequest :: Assertion
+captureRequestByRequest = do
+  let rule = setCaptureRequest (MkCaptureRequest "capture1" (Just "$.body.id"))
+           . mkRuleSpec "capture/:param" $ Template "captured"
+  _ <- httpNoBody (setRequestBodyJSON [rule] "POST http://localhost:9000/_add-rules")
+  let bodies =
+        [ [aesonQQ| {id: "a", n: 1} |]
+        , [aesonQQ| {id: "b", n: 2} |]
+        , [aesonQQ| {id: "a", n: 3} |]
+        , [aesonQQ| {n: 4} |]
+        ]
+  for_ bodies $ \b ->
+    httpNoBody
+      . addRequestHeader "X-Test" "one"
+      . addRequestHeader "x-test" "two"
+      $ setRequestBodyJSON b "POST http://localhost:9000/capture/foo?q=1&flag"
+  allResp <- httpJSON "GET http://localhost:9000/_captured-requests/capture1"
+  let captured = getResponseBody allResp
+  map crBody captured @?= bodies
+  case captured of
+    cr : _ -> do
+      crMethod cr @?= "POST"
+      crPath cr @?= "/capture/foo"
+      crPathParams cr @?= M.fromList [("param", "foo")]
+      crQuery cr @?= M.fromList [("q", Just "1"), ("flag", Nothing)]
+      M.lookup "x-test" (crHeaders cr) @?= Just "one, two"
+    [] -> assertFailure "no captured requests"
+  keyResp <- httpJSON "GET http://localhost:9000/_captured-requests/capture1/a"
+  map crBody (getResponseBody keyResp) @?= [bodies !! 0, bodies !! 2]
+  missingResp <- httpJSON "GET http://localhost:9000/_captured-requests/capture1/zzz"
+  getResponseBody missingResp @?= ([] :: [CapturedRequest])
+  unknownResp <- httpJSON "GET http://localhost:9000/_captured-requests/unknown"
+  getResponseBody unknownResp @?= ([] :: [CapturedRequest])
+
+captureRequestByApi :: DecoyCtx -> Assertion
+captureRequestByApi dc = do
+  let rule = fromRight undefined . compileRule
+           . setCaptureRequest (MkCaptureRequest "capture2" (Just "$.body.items[*].id"))
+           . mkRuleSpec "capture/body2" $ Template "captured"
+      queryRule = fromRight undefined . compileRule
+           . setCaptureRequest (MkCaptureRequest "capture3" (Just "$.query.id"))
+           . mkRuleSpec "capture/query" $ Template "captured"
+  _ <- addRules dc [rule, queryRule]
+  let body1 = [aesonQQ| {items: [{id: 1}, {id: 2}]} |]
+      body2 = [aesonQQ| {items: [{id: 2}]} |]
+  for_ [body1, body2] $ \b ->
+    httpNoBody (setRequestBodyJSON b "POST http://localhost:9000/capture/body2")
+  -- Not parsed as JSON without a JSON Content-Type
+  let rawJson = "{\"items\":[{\"id\":1}]}"
+  _ <- httpNoBody (setRequestBodyLBS rawJson "POST http://localhost:9000/capture/body2")
+  allReqs <- getCapturedRequests dc "capture2"
+  map crBody allReqs @?= [body1, body2, Aeson.String "{\"items\":[{\"id\":1}]}"]
+  byKey1 <- getCapturedRequestsByKey dc "capture2" "1"
+  map crBody byKey1 @?= [body1]
+  byKey2 <- getCapturedRequestsByKey dc "capture2" "2"
+  map crBody byKey2 @?= [body1, body2]
+
+  for_ ["x", "y", "x"] $ \i ->
+    httpNoBody . setRequestQueryString [("id", Just i)]
+      $ "GET http://localhost:9000/capture/query"
+  byQuery <- getCapturedRequestsByKey dc "capture3" "x"
+  length byQuery @?= 2
+  map crBody byQuery @?= [Aeson.Null, Aeson.Null]

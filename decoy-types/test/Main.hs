@@ -41,6 +41,13 @@ requestSpecGen =
   <*> Gen.maybe (Gen.text (Range.linear 0 10) Gen.alpha)
   <*> Gen.list (Range.linear 0 10) keyValRuleGen
   <*> Gen.list (Range.linear 0 10) bodyRuleGen
+  <*> Gen.maybe captureRequestGen
+
+captureRequestGen :: Gen (CaptureRequest T.Text)
+captureRequestGen =
+  MkCaptureRequest
+  <$> Gen.text (Range.linear 0 10) Gen.alpha
+  <*> Gen.maybe (Gen.text (Range.linear 0 10) Gen.alpha)
 
 bodyRuleGen :: Gen (BodyRule T.Text)
 bodyRuleGen =

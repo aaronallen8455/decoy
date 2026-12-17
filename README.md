@@ -41,6 +41,42 @@ ID respectively.
 
 The server can be reset to to its initial state by hitting the `_reset` endpoint.
 
+### Capturing requests
+A rule's `request` object can include a `captureRequest` field so that requests
+matching that rule are retained, allowing tests to assert against them:
+
+```json
+"captureRequest": { "endpointIdentifier": "createUser", "pathToKey": "$.body.userId" }
+```
+
+Each captured request is a JSON object of the form:
+
+```json
+{
+  "method": "POST",
+  "path": "/users/123",
+  "pathParams": { "userId": "123" },
+  "query": { "flag": null, "q": "1" },
+  "headers": { "content-type": "application/json" },
+  "body": { "userId": "abc" }
+}
+```
+
+Header names are lowercased and values of repeated headers are joined with
+`", "`. Bodies are only parsed as JSON if the request's `Content-Type` contains
+`json`; otherwise they are represented as JSON strings, or `null` if empty.
+
+- `GET _captured-requests/<endpointIdentifier>` returns a JSON array of all
+  requests captured under that identifier, in the order they were received.
+- `GET _captured-requests/<endpointIdentifier>/<key>` returns only the requests
+  whose value at `pathToKey` equals `<key>`. `pathToKey` is a JSON path into
+  the captured request object above, e.g. `$.body.userId` or `$.query.id`.
+  Non-string values are matched by their JSON encoding (e.g. `5` or `true`). If
+  the path matches multiple values, the request is retrievable by each of them.
+
+Captured requests are cleared when the server is reset. Library users can use
+`getCapturedRequests` and `getCapturedRequestsByKey`.
+
 ## Rule specification
 The [JSON schema](https://json-schema.org) for the rule specification object
 can be found [here](./rule_spec.schema.json).

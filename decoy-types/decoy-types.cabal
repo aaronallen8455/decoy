@@ -19,6 +19,7 @@ common warnings
 library
     import:           warnings
     exposed-modules:  Decoy.Types
+                      Decoy.CapturedRequest
                       Decoy.Rule
                       Decoy.Modifier
     build-depends:    base >=4.15.0.0,

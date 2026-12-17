@@ -15,6 +15,7 @@ module Decoy.Rule
   , RequestSpec
   , JsonPathOpts(..)
   , BodyRule(..)
+  , CaptureRequest(..)
   , KeyValRule(..)
   , KeyValRules
   , PathPart(..)
@@ -35,6 +36,7 @@ module Decoy.Rule
   , setReqContentType
   , addBodyRule
   , setBodyRules
+  , setCaptureRequest
   , setBody
   , setRespContentType
   , setStatusCode
@@ -123,6 +125,7 @@ mkRequestSpec urlPath =
     , reqContentType = mempty
     , reqHeaderRules = mempty
     , reqBodyRules = mempty
+    , reqCaptureRequest = Nothing
     }
 
 -- | Request portion of a rule.
@@ -135,6 +138,9 @@ data RequestF keyValRules urlPath jsonPath = MkRequest
   , reqContentType :: Maybe T.Text
   , reqHeaderRules :: keyValRules
   , reqBodyRules :: [BodyRule jsonPath]
+  , reqCaptureRequest :: Maybe (CaptureRequest jsonPath)
+    -- ^ If specified, requests matching this rule are retained by the server
+    -- so they can be retrieved later.
   } deriving (Show, Eq, Functor, Foldable, Traversable)
 
 type KeyValRules = M.Map T.Text (Maybe T.Text) -- TODO ignore vs require no value
@@ -168,6 +174,20 @@ data BodyRule jsonPath = MkBodyRule
     -- be matched
   , regex :: T.Text
     -- ^ A regular expression that must be matched against
+  } deriving (Show, Eq, Functor, Foldable, Traversable)
+
+-- | Specifies that requests matching a rule should be retained by the server
+-- so that they can be retrieved later, such as for making assertions in tests.
+-- See 'Decoy.CapturedRequest.CapturedRequest' for what is retained.
+--
+-- @since 0.1.0.0
+data CaptureRequest jsonPath = MkCaptureRequest
+  { endpointIdentifier :: T.Text
+    -- ^ Identifier used to retrieve the captured requests.
+  , pathToKey :: Maybe jsonPath
+    -- ^ An optional JSON path into the JSON representation of the captured
+    -- request, e.g. @$.body.userId@ or @$.query.id@. The value(s) at this path
+    -- are used as lookup keys for retrieving specific captured requests.
   } deriving (Show, Eq, Functor, Foldable, Traversable)
 
 -- | The response portion of a rule.
@@ -349,6 +369,18 @@ addBodyRule b r = r { request = (request r) { reqBodyRules = b : reqBodyRules (r
 setBodyRules :: [BodyRule T.Text] -> RuleSpec -> RuleSpec
 setBodyRules b r = r { request = (request r) { reqBodyRules = b } }
 
+-- | Retain requests that match a rule so that they can be retrieved later.
+--
+-- __Example:__
+--
+-- @
+-- setCaptureRequest (MkCaptureRequest "createUser" (Just "$.body.userId")) someRule
+-- @
+--
+-- @since 0.1.0.0
+setCaptureRequest :: CaptureRequest T.Text -> RuleSpec -> RuleSpec
+setCaptureRequest c r = r { request = (request r) { reqCaptureRequest = Just c } }
+
 -- | Replace the response body of a rule.
 --
 -- @since 0.1.0.0
@@ -438,6 +470,7 @@ instance FromJSON RequestSpec where
     <*> o .:? "contentType"
     <*> o .:? "headerRules" .!= []
     <*> o .:? "bodyRules" .!= []
+    <*> o .:? "captureRequest"
 
 instance FromJSON (JsonPathOpts T.Text) where
   parseJSON = withObject "JSON path opts" $ \o ->
@@ -488,6 +521,7 @@ instance ToJSON RequestSpec where
     , "contentType" .= reqContentType r
     , "headerRules".= reqHeaderRules r
     , "bodyRules" .= reqBodyRules r
+    , "captureRequest" .= reqCaptureRequest r
     ]
 
 instance ToJSON (BodyRule T.Text) where
@@ -506,4 +540,16 @@ instance ToJSON (JsonPathOpts T.Text) where
   toJSON o = object
     [ "jsonPath" .= jsonPath o
     , "allMatch" .= allMatch o
+    ]
+
+instance FromJSON (CaptureRequest T.Text) where
+  parseJSON = withObject "capture request" $ \o ->
+    MkCaptureRequest
+    <$> o .: "endpointIdentifier"
+    <*> o .:? "pathToKey"
+
+instance ToJSON (CaptureRequest T.Text) where
+  toJSON c = object
+    [ "endpointIdentifier" .= endpointIdentifier c
+    , "pathToKey" .= pathToKey c
     ]

@@ -96,6 +96,7 @@ data MatchedEndpoint = MkMatchedEndpoint
   , pathParams :: M.Map T.Text T.Text
   , matchedRuleId :: RuleId
   , delayMillis :: Maybe Scientific
+  , captureRequest :: Maybe (CaptureRequest [JP.JSONPathElement])
   }
 
 matchPath
@@ -142,6 +143,7 @@ matchEndpoint queryParams rawBody mReqJson reqHeaders reqMeth = go [] where
       , pathParams
       , matchedRuleId = ruleId $ epRule ep
       , delayMillis = respDelayMillis resp
+      , captureRequest = reqCaptureRequest . request $ epRule ep
       }
 
 matchRequest
