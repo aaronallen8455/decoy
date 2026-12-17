@@ -36,6 +36,7 @@ library
                       bytestring,
                       containers,
                       deepseq >= 1.4 && < 1.6,
+                      stm >= 2.5 && < 2.6,
                       http-types ^>= 0.12,
                       aeson >= 2 && < 3,
                       aeson-diff ^>= 1.1,

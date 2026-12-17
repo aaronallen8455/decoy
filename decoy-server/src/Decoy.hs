@@ -30,8 +30,9 @@ module Decoy
 import           Control.Concurrent (threadDelay)
 import qualified Control.Concurrent.Async as Async
 import           Control.Concurrent.MVar
-import           Control.DeepSeq (force)
-import           Control.Exception (bracket, evaluate)
+import           Control.Concurrent.STM
+import           Control.DeepSeq (($!!))
+import           Control.Exception (bracket)
 import           Control.Monad (foldM, unless, void, when)
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Diff as AD
@@ -70,12 +71,12 @@ import           Decoy.Rule as Rule
 --
 -- @since 0.1.0.0
 data DecoyCtx = DC
-  { dcRouter :: MVar R.Router
-  , dcRuleIds :: MVar (M.Map Rule.RuleId [Rule.PathPart])
+  { dcRouter :: TVar R.Router
+  , dcRuleIds :: TVar (M.Map Rule.RuleId [Rule.PathPart])
   , dcFileCache :: MVar FileCache
-  , dcModifiers :: MVar (M.Map ModifierId ModifierWithId)
+  , dcModifiers :: TVar (M.Map ModifierId ModifierWithId)
   , dcRulesFiles :: [FilePath]
-  , dcCapturedRequests :: MVar (M.Map T.Text CapturedRequests)
+  , dcCapturedRequests :: TVar (M.Map T.Text CapturedRequests)
   }
 
 -- | Requests captured for a single endpoint identifier.
@@ -255,17 +256,17 @@ logo = " decoy      .-."
 initDecoyCtx :: [FilePath] -> IO DecoyCtx
 initDecoyCtx rulesFiles = do
   rules <- loadRulesFiles rulesFiles
-  initRouterMVar <- newMVar R.emptyRouter
+  initRouter <- newTVarIO R.emptyRouter
   initFileCache <- newMVar mempty
-  initRuleIds <- newMVar mempty
-  initModifierMVar <- newMVar mempty
-  initCapturedRequests <- newMVar mempty
+  initRuleIds <- newTVarIO mempty
+  initModifiers <- newTVarIO mempty
+  initCapturedRequests <- newTVarIO mempty
   let dc = DC
-        { dcRouter = initRouterMVar
+        { dcRouter = initRouter
         , dcRuleIds = initRuleIds
         , dcRulesFiles = rulesFiles
         , dcFileCache = initFileCache
-        , dcModifiers = initModifierMVar
+        , dcModifiers = initModifiers
         , dcCapturedRequests = initCapturedRequests
         }
   void $ addRules dc rules
@@ -275,36 +276,31 @@ initDecoyCtx rulesFiles = do
 --
 -- @since 0.1.0.0
 addRules :: DecoyCtx -> [Rule] -> IO [RuleWithId]
-addRules dc ruleSpecs = do
-  rules <- modifyMVar (dcRuleIds dc) $ \rIds -> do
-    let nextId = maybe initRuleId (succ . fst) (M.lookupMax rIds)
-        rules = zipWith (\i r -> (i, r { ruleId = i })) [nextId ..] ruleSpecs
-        pathsWithIds = fmap (fmap (reqPath . request)) rules
-    pure ( rIds <> M.fromList pathsWithIds
-         , snd <$> rules
-         )
+addRules dc = atomically . addRulesSTM dc
 
-  modifyMVar_ (dcRouter dc) $ \router ->
-    pure $ R.addRouterRules rules router
-
-  pure rules
+addRulesSTM :: DecoyCtx -> [Rule] -> STM [RuleWithId]
+addRulesSTM dc ruleSpecs = do
+  rIds <- readTVar (dcRuleIds dc)
+  let nextId = maybe initRuleId (succ . fst) (M.lookupMax rIds)
+      rules = zipWith (\i r -> (i, r { ruleId = i })) [nextId ..] ruleSpecs
+      pathsWithIds = fmap (fmap (reqPath . request)) rules
+  writeTVar (dcRuleIds dc) $! rIds <> M.fromList pathsWithIds
+  modifyTVar' (dcRouter dc) $ R.addRouterRules (snd <$> rules)
+  pure $ snd <$> rules
 
 -- | Remove a rule from a decoy server.
---
--- @since 0.1.0.0
-removeRule :: DecoyCtx -> RuleId -> IO ()
-removeRule dc rId = do
-  rIds <- readMVar $ dcRuleIds dc
-  let mPath = M.lookup rId rIds
-  for_ mPath $ \path ->
-    modifyMVar_ (dcRouter dc) $ pure . R.removeRouterRule rId path
-  modifyMVar_ (dcRuleIds dc) $ pure . M.delete rId
+removeRuleSTM :: DecoyCtx -> RuleId -> STM ()
+removeRuleSTM dc rId = do
+  rIds <- readTVar $ dcRuleIds dc
+  for_ (M.lookup rId rIds) $ \path ->
+    modifyTVar' (dcRouter dc) $ R.removeRouterRule rId path
+  writeTVar (dcRuleIds dc) $! M.delete rId rIds
 
 -- | Remove given rules from a decoy server.
 --
 -- @since 0.1.0.0
 removeRules :: DecoyCtx -> [RuleId] -> IO ()
-removeRules dc = traverse_ (removeRule dc)
+removeRules dc = atomically . traverse_ (removeRuleSTM dc)
 
 -- | Run an action with the given rules added and remove them afterwards
 --
@@ -320,22 +316,21 @@ withRules dc rules action =
 --
 -- @since 0.1.0.0
 addModifiers :: DecoyCtx -> [Modifier] -> IO [ModifierWithId]
-addModifiers dc modifiers = do
-  modifyMVar (dcModifiers dc) $ \mods -> do
-    let nextModId = maybe initModifierId (succ . fst) $ M.lookupMax mods
-        newModifiers =
-          zipWith (\i m -> (i, m { modifierId = i })) [nextModId ..] modifiers
-    pure ( mods <> M.fromList newModifiers
-         , snd <$> newModifiers
-         )
+addModifiers dc modifiers = atomically $ do
+  mods <- readTVar (dcModifiers dc)
+  let nextModId = maybe initModifierId (succ . fst) $ M.lookupMax mods
+      newModifiers =
+        zipWith (\i m -> (i, m { modifierId = i })) [nextModId ..] modifiers
+  writeTVar (dcModifiers dc) $! mods <> M.fromList newModifiers
+  pure $ snd <$> newModifiers
 
 -- | Remove given modifiers from a decoy server.
 --
 -- @since 0.1.0.0
 removeModifiers :: DecoyCtx -> [ModifierId] -> IO ()
 removeModifiers dc modIds =
-  modifyMVar_ (dcModifiers dc) $ \mods ->
-    pure $ foldl' (flip M.delete) mods modIds
+  atomically . modifyTVar' (dcModifiers dc) $ \mods ->
+    foldl' (flip M.delete) mods modIds
 
 -- | Run an action with the given modifiers added and remove them afterwards
 --
@@ -347,16 +342,20 @@ withModifiers dc rules action =
     (removeModifiers dc)
     (const action)
 
--- | Resets a running server to its initial state.
+-- | Resets a running server to its initial state. The reset is atomic:
+-- concurrent requests observe either the state before or after the reset.
+-- If the rules files fail to load, the server state is left unchanged.
 --
 -- @since 0.1.0.0
 reset :: DecoyCtx -> IO ()
 reset dc = do
-  void $ swapMVar (dcRuleIds dc) mempty
-  void $ swapMVar (dcModifiers dc) mempty
-  void $ swapMVar (dcRouter dc) R.emptyRouter
-  clearAllCapturedRequests dc
-  void $ addRules dc =<< loadRulesFiles (dcRulesFiles dc)
+  rules <- loadRulesFiles (dcRulesFiles dc)
+  atomically $ do
+    writeTVar (dcRuleIds dc) mempty
+    writeTVar (dcModifiers dc) mempty
+    writeTVar (dcRouter dc) R.emptyRouter
+    writeTVar (dcCapturedRequests dc) mempty
+    void $ addRulesSTM dc rules
 
 -- | Get all captured requests for the given endpoint identifier, in the order
 -- they were received.
@@ -364,7 +363,7 @@ reset dc = do
 -- @since 0.1.0.0
 getCapturedRequests :: DecoyCtx -> T.Text -> IO [CapturedRequest]
 getCapturedRequests dc ident =
-  maybe [] (toList . crsAll) . M.lookup ident <$> readMVar (dcCapturedRequests dc)
+  maybe [] (toList . crsAll) . M.lookup ident <$> readTVarIO (dcCapturedRequests dc)
 
 -- | Get the captured requests for the given endpoint identifier whose value
 -- at the configured 'pathToKey' matches the given key, in the order they were
@@ -373,7 +372,7 @@ getCapturedRequests dc ident =
 -- @since 0.1.0.0
 getCapturedRequestsByKey :: DecoyCtx -> T.Text -> T.Text -> IO [CapturedRequest]
 getCapturedRequestsByKey dc ident key = do
-  captured <- readMVar (dcCapturedRequests dc)
+  captured <- readTVarIO (dcCapturedRequests dc)
   pure $ fold $ do
     crs <- M.lookup ident captured
     idxs <- M.lookup key (crsByKey crs)
@@ -384,30 +383,29 @@ getCapturedRequestsByKey dc ident key = do
 -- @since 0.1.0.0
 clearCapturedRequests :: DecoyCtx -> T.Text -> IO ()
 clearCapturedRequests dc ident =
-  modifyMVar_ (dcCapturedRequests dc) $ pure . M.delete ident
+  atomically . modifyTVar' (dcCapturedRequests dc) $ M.delete ident
 
 -- | Discard all captured requests for every endpoint identifier.
 --
 -- @since 0.1.0.0
 clearAllCapturedRequests :: DecoyCtx -> IO ()
-clearAllCapturedRequests dc = void $ swapMVar (dcCapturedRequests dc) mempty
+clearAllCapturedRequests dc = atomically $ writeTVar (dcCapturedRequests dc) mempty
 
-captureRequest
+captureRequestSTM
   :: DecoyCtx
   -> CaptureRequest [JP.JSONPathElement]
   -> CapturedRequest
-  -> IO ()
-captureRequest dc capture capturedLazy = do
+  -> STM ()
+captureRequestSTM dc capture capturedLazy = do
   -- Fully evaluate so that captures don't retain the original request
-  captured <- evaluate $ force capturedLazy
+  captured <- pure $!! capturedLazy
   let keys = case pathToKey capture of
         Nothing -> []
         Just path -> valueToKey <$> JP.executeJSONPath path (Aeson.toJSON captured)
-  modifyMVar_ (dcCapturedRequests dc) $ \crs ->
-    evaluate $ M.alter
+  modifyTVar' (dcCapturedRequests dc) $
+    M.alter
       (Just . addCapturedRequest keys captured . fromMaybe emptyCapturedRequests)
       (endpointIdentifier capture)
-      crs
   where
     valueToKey (Aeson.String t) = t
     valueToKey other = TE.decodeUtf8Lenient . LBS.toStrict $ Aeson.encode other
@@ -550,24 +548,29 @@ app cfg dc req respHandler = do
       respHandler $ Wai.responseLBS Http.ok200 [] "Captured requests cleared"
 
     _ -> do
-      router <- readMVar $ dcRouter dc
       respHandler =<<
         case eReqBodyJson of
           Left err -> pure . Wai.responseLBS Http.badRequest400 []
                         $ "Invalid JSON: " <> BS8.pack err
-          Right mReqJson ->
-            case R.matchEndpoint queryMap reqBodyBS mReqJson reqHeaders reqMethod router reqPath of
+          Right mReqJson -> do
+            -- Match, capture, and read modifiers in a single transaction so
+            -- that the request observes a consistent server state.
+            mMatched <- atomically $ do
+              router <- readTVar $ dcRouter dc
+              for (R.matchEndpoint queryMap reqBodyBS mReqJson reqHeaders reqMethod router reqPath) $ \matched -> do
+                for_ (R.captureRequest matched) $ \capture ->
+                  captureRequestSTM dc capture $
+                    mkCapturedRequest req queryMap reqBodyBS mReqJson (R.pathParams matched)
+                modifiers <- readTVar (dcModifiers dc)
+                pure (matched, modifiers)
+            case mMatched of
               Nothing -> do
                 logErr cfg $ "No rule matched: " <>
                   if verbose cfg
                      then Log.toLogStr (show req)
                      else Log.toLogStr (Wai.rawPathInfo req)
                 pure $ Wai.responseLBS Http.notFound404 [] "No rule matched"
-              Just matched -> do
-                for_ (R.captureRequest matched) $ \capture ->
-                  captureRequest dc capture $
-                    mkCapturedRequest req queryMap reqBodyBS mReqJson (R.pathParams matched)
-                modifiers <- readMVar (dcModifiers dc)
+              Just (matched, modifiers) -> do
                 let matchedModifiers =
                       filter
                         (matchModifier (R.matchedRuleId matched) queryMap reqBodyBS mReqJson reqHeaders reqMethod reqPath)
