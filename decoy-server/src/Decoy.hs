@@ -28,7 +28,8 @@ module Decoy
 import           Control.Concurrent (threadDelay)
 import qualified Control.Concurrent.Async as Async
 import           Control.Concurrent.MVar
-import           Control.Exception (bracket)
+import           Control.DeepSeq (force)
+import           Control.Exception (bracket, evaluate)
 import           Control.Monad (foldM, unless, void, when)
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Diff as AD
@@ -381,15 +382,18 @@ captureRequest
   -> CaptureRequest [JP.JSONPathElement]
   -> CapturedRequest
   -> IO ()
-captureRequest dc capture captured =
-  modifyMVar_ (dcCapturedRequests dc) $
-    pure . M.alter
+captureRequest dc capture capturedLazy = do
+  -- Fully evaluate so that captures don't retain the original request
+  captured <- evaluate $ force capturedLazy
+  let keys = case pathToKey capture of
+        Nothing -> []
+        Just path -> valueToKey <$> JP.executeJSONPath path (Aeson.toJSON captured)
+  modifyMVar_ (dcCapturedRequests dc) $ \crs ->
+    evaluate $ M.alter
       (Just . addCapturedRequest keys captured . fromMaybe emptyCapturedRequests)
       (endpointIdentifier capture)
+      crs
   where
-    keys = case pathToKey capture of
-      Nothing -> []
-      Just path -> valueToKey <$> JP.executeJSONPath path (Aeson.toJSON captured)
     valueToKey (Aeson.String t) = t
     valueToKey other = TE.decodeUtf8Lenient . LBS.toStrict $ Aeson.encode other
 

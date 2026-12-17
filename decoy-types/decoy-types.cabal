@@ -16,8 +16,12 @@ extra-doc-files:    CHANGELOG.md
 common warnings
     ghc-options: -Wall
 
+common extensions
+    default-extensions: StrictData
+
 library
     import:           warnings
+    import:           extensions
     exposed-modules:  Decoy.Types
                       Decoy.CapturedRequest
                       Decoy.Rule
@@ -27,6 +31,7 @@ library
                       scientific >= 0.3,
                       text >= 2.0,
                       containers,
+                      deepseq >= 1.4 && < 1.6,
                       aeson >= 2 && < 3,
                       aeson-diff ^>= 1.1,
                       jsonpath ^>= 0.3,
@@ -36,6 +41,7 @@ library
 
 test-suite decoy-types-test
     import:           warnings
+    import:           extensions
     default-language: GHC2021
     -- other-modules:
     -- other-extensions:

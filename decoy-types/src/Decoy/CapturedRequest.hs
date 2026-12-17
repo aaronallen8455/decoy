@@ -1,11 +1,14 @@
+{-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE OverloadedStrings #-}
 module Decoy.CapturedRequest
   ( CapturedRequest(..)
   ) where
 
+import           Control.DeepSeq (NFData)
 import           Data.Aeson
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
+import           GHC.Generics (Generic)
 
 -- | A request retained by a server for a rule that has a
 -- 'Decoy.Rule.CaptureRequest' specified.
@@ -24,7 +27,9 @@ data CapturedRequest = MkCapturedRequest
     -- ^ The request body. Bodies are only parsed as JSON if the request's
     -- @Content-Type@ contains @json@. Otherwise they are represented as a JSON
     -- string, or @null@ if empty.
-  } deriving (Show, Eq)
+  } deriving (Show, Eq, Generic)
+
+instance NFData CapturedRequest
 
 instance ToJSON CapturedRequest where
   toJSON cr = object

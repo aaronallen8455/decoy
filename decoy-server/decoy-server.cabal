@@ -17,8 +17,12 @@ extra-source-files: test_rules.json
 common warnings
     ghc-options: -Wall
 
+common extensions
+    default-extensions: StrictData
+
 library
     import:           warnings
+    import:           extensions
     exposed-modules:  Decoy
     other-modules: Decoy.Router
     -- other-extensions:
@@ -31,6 +35,7 @@ library
                       text,
                       bytestring,
                       containers,
+                      deepseq >= 1.4 && < 1.6,
                       http-types ^>= 0.12,
                       aeson >= 2 && < 3,
                       aeson-diff ^>= 1.1,
@@ -48,6 +53,7 @@ library
 
 executable decoy
     import:           warnings
+    import:           extensions
     main-is:          Main.hs
     -- other-modules:
     -- other-extensions:
@@ -61,6 +67,7 @@ executable decoy
 
 test-suite decoy-test
     import:           warnings
+    import:           extensions
     default-language: GHC2021
     -- other-modules:
     -- other-extensions:
