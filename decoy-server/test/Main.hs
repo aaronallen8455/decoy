@@ -41,6 +41,7 @@ tests dc = testGroup "Tests"
   , testCase "Rules file" rulesFile
   , testCase "Capture body via request" captureRequestByRequest
   , testCase "Capture body via API" (captureRequestByApi dc)
+  , testCase "Clear captured requests" (clearCaptured dc)
   -- TODO reset endpoint
   ]
 
@@ -321,3 +322,41 @@ captureRequestByApi dc = do
   byQuery <- getCapturedRequestsByKey dc "capture3" "x"
   length byQuery @?= 2
   map crBody byQuery @?= [Aeson.Null, Aeson.Null]
+
+clearCaptured :: DecoyCtx -> Assertion
+clearCaptured dc = do
+  let rules = fromRight undefined $ traverse compileRule
+        [ setCaptureRequest (MkCaptureRequest "clear1" (Just "$.query.id"))
+            . mkRuleSpec "clear/one" $ Template "ok"
+        , setCaptureRequest (MkCaptureRequest "clear2" Nothing)
+            . mkRuleSpec "clear/two" $ Template "ok"
+        ]
+      hitBoth = do
+        _ <- httpNoBody "GET http://localhost:9000/clear/one?id=x"
+        _ <- httpNoBody "GET http://localhost:9000/clear/two"
+        pure ()
+      counts = do
+        c1 <- length <$> getCapturedRequests dc "clear1"
+        k1 <- length <$> getCapturedRequestsByKey dc "clear1" "x"
+        c2 <- length <$> getCapturedRequests dc "clear2"
+        pure (c1, k1, c2)
+  _ <- addRules dc rules
+  hitBoth
+  _ <- httpNoBody "POST http://localhost:9000/_clear-captured-requests/clear1"
+  counts >>= (@?= (0, 0, 1))
+
+  hitBoth
+  clearCapturedRequests dc "clear2"
+  counts >>= (@?= (1, 1, 0))
+
+  hitBoth
+  _ <- httpNoBody "POST http://localhost:9000/_clear-captured-requests"
+  counts >>= (@?= (0, 0, 0))
+
+  hitBoth
+  clearAllCapturedRequests dc
+  counts >>= (@?= (0, 0, 0))
+
+  -- Capturing still works after clearing
+  hitBoth
+  counts >>= (@?= (1, 1, 1))

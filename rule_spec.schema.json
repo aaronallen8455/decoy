@@ -50,7 +50,7 @@
     "captureRequest": {
       "title": "CaptureRequest",
       "type": "object",
-      "description": "Retains requests matching a rule. Retrieve them with GET '_captured-requests/<endpointIdentifier>' or '_captured-requests/<endpointIdentifier>/<key>'. Each captured request is an object with 'method', 'path', 'pathParams', 'query', 'headers', and 'body' fields.",
+      "description": "Retains requests matching a rule. Retrieve them with GET '_captured-requests/<endpointIdentifier>' or '_captured-requests/<endpointIdentifier>/<key>' and clear them with '_clear-captured-requests/<endpointIdentifier>' or '_clear-captured-requests'. Each captured request is an object with 'method', 'path', 'pathParams', 'query', 'headers', and 'body' fields.",
       "required": ["endpointIdentifier"],
       "properties": {
         "endpointIdentifier": {

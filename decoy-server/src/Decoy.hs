@@ -16,6 +16,8 @@ module Decoy
     -- * Captured requests
   , getCapturedRequests
   , getCapturedRequestsByKey
+  , clearCapturedRequests
+  , clearAllCapturedRequests
     -- * Types
   , DecoyCtx(..)
   , LoggingOpt(..)
@@ -353,7 +355,7 @@ reset dc = do
   void $ swapMVar (dcRuleIds dc) mempty
   void $ swapMVar (dcModifiers dc) mempty
   void $ swapMVar (dcRouter dc) R.emptyRouter
-  void $ swapMVar (dcCapturedRequests dc) mempty
+  clearAllCapturedRequests dc
   void $ addRules dc =<< loadRulesFiles (dcRulesFiles dc)
 
 -- | Get all captured requests for the given endpoint identifier, in the order
@@ -376,6 +378,19 @@ getCapturedRequestsByKey dc ident key = do
     crs <- M.lookup ident captured
     idxs <- M.lookup key (crsByKey crs)
     pure $ mapMaybe (`Seq.lookup` crsAll crs) (IS.toAscList idxs)
+
+-- | Discard all captured requests for the given endpoint identifier.
+--
+-- @since 0.1.0.0
+clearCapturedRequests :: DecoyCtx -> T.Text -> IO ()
+clearCapturedRequests dc ident =
+  modifyMVar_ (dcCapturedRequests dc) $ pure . M.delete ident
+
+-- | Discard all captured requests for every endpoint identifier.
+--
+-- @since 0.1.0.0
+clearAllCapturedRequests :: DecoyCtx -> IO ()
+clearAllCapturedRequests dc = void $ swapMVar (dcCapturedRequests dc) mempty
 
 captureRequest
   :: DecoyCtx
@@ -523,6 +538,16 @@ app cfg dc req respHandler = do
 
     ["_captured-requests", ident, key] ->
       respHandler . jsonResponse =<< getCapturedRequestsByKey dc ident key
+
+    ["_clear-captured-requests"] -> do
+      clearAllCapturedRequests dc
+      logVerboseInfo cfg "Cleared all captured requests"
+      respHandler $ Wai.responseLBS Http.ok200 [] "Captured requests cleared"
+
+    ["_clear-captured-requests", ident] -> do
+      clearCapturedRequests dc ident
+      logVerboseInfo cfg $ "Cleared captured requests: " <> Log.toLogStr ident
+      respHandler $ Wai.responseLBS Http.ok200 [] "Captured requests cleared"
 
     _ -> do
       router <- readMVar $ dcRouter dc

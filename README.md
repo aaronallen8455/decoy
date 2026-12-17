@@ -74,8 +74,16 @@ Header names are lowercased and values of repeated headers are joined with
   Non-string values are matched by their JSON encoding (e.g. `5` or `true`). If
   the path matches multiple values, the request is retrievable by each of them.
 
-Captured requests are cleared when the server is reset. Library users can use
-`getCapturedRequests` and `getCapturedRequestsByKey`.
+Captured requests are retained until cleared:
+
+- `_clear-captured-requests/<endpointIdentifier>` clears the requests captured
+  under that identifier.
+- `_clear-captured-requests` clears all captured requests.
+- Resetting the server also clears all captured requests.
+
+Clearing captured requests doesn't affect rules or modifiers. Library users can
+use `getCapturedRequests`, `getCapturedRequestsByKey`, `clearCapturedRequests`,
+and `clearAllCapturedRequests`.
 
 ## Rule specification
 The [JSON schema](https://json-schema.org) for the rule specification object
