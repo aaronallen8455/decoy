@@ -87,4 +87,6 @@ test-suite decoy-test
         aeson,
         aeson-diff,
         aeson-qq,
-        containers
+        bytestring,
+        containers,
+        directory

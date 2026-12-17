@@ -30,7 +30,7 @@
         },
         "method": {
           "type": ["string", "null"],
-          "description": "The expected request method, such as 'POST', 'GET', etc"
+          "description": "The expected request method, such as 'POST', 'GET', etc. Matched case-insensitively."
         },
         "contentType": {
           "type": ["string", "null"],
@@ -67,7 +67,9 @@
       "title": "Response",
       "type": "object",
       "description": "Specifies the response portion of a rule",
-      "required": ["type", "body"],
+      "required": ["type"],
+      "if": { "properties": { "type": { "enum": ["file", "template"] } } },
+      "then": { "required": ["body"] },
       "properties": {
         "type": {
           "type": "string",
@@ -76,18 +78,21 @@
         },
         "body": {
           "type": "string",
-          "description": "The value that goes along with the body type. 'template' is a mustache template string and 'file' is a path to a file containing a mustache template."
+          "description": "Required for the 'file' and 'template' types. The value that goes along with the body type. 'template' is a mustache template string and 'file' is a path to a file containing a mustache template."
         },
         "contentType": {
           "type": ["string", "null"],
-          "description": "If specified, the request's 'Accept' header must contain this value."
+          "description": "The content type of the response. If specified, the request's 'Accept' header must accept this content type. Requests without an 'Accept' header, or that accept '*/*' or a matching 'type/*', also match."
         },
         "statusCode": {
           "type": ["integer", "null"],
+          "minimum": 100,
+          "maximum": 599,
           "description": "The status code that should be returned. If not specified, 200 is used."
         },
         "delayMillis": {
           "type": ["number", "null"],
+          "minimum": 0,
           "description": "Adds a delay in milliseconds to the response time of the request."
         }
       }
@@ -131,7 +136,7 @@
         },
         "regex": {
           "type": "string",
-          "description": "A regex pattern that must be satisfied by some aspect of the request body"
+          "description": "A POSIX extended regex pattern that must be satisfied by some aspect of the request body"
         }
       }
     }

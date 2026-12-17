@@ -9,6 +9,9 @@ import           Data.Aeson.QQ
 import           Data.Either
 import           Data.Foldable (for_)
 import qualified Data.Map.Strict as M
+import qualified Data.ByteString.Lazy.Char8 as LBS8
+import           Control.Exception (finally)
+import           System.Directory (removeFile)
 import           Test.Tasty
 import           Test.Tasty.HUnit
 import           Network.HTTP.Simple
@@ -39,51 +42,59 @@ tests dc = testGroup "Tests"
   , testCase "Empty component" emptyComponent
   , testCase "Header rules" headerMatch
   , testCase "Rules file" rulesFile
-  , testCase "Capture body via request" captureRequestByRequest
-  , testCase "Capture body via API" (captureRequestByApi dc)
+  , testCase "Capture request via request" captureRequestByRequest
+  , testCase "Capture request via API" (captureRequestByApi dc)
   , testCase "Clear captured requests" (clearCaptured dc)
   , testCase "Capture via modifier" (captureViaModifier dc)
-  -- TODO reset endpoint
+  , testCase "Accept header negotiation" acceptNegotiation
+  , testCase "Invalid rules are rejected" invalidRules
+  , testCase "no_body without body field" noBodyField
+  , testCase "IDs are not reused" idsNotReused
+  , testCase "Malformed JSON body" malformedJson
+  , testCase "Remove single ID" removeSingleId
+  , testCase "Method is case-insensitive" methodCaseInsensitive
+  , testCase "Repeated query params" repeatedQueryParams
+  , testCase "Reset" resetServer
   ]
 
 addRulesByRequest :: Assertion
 addRulesByRequest = do
-  let rule = mkRuleSpec "this/is/a/path" (Template "This is a response")
+  let rule = mkRuleSpec "add/rules/request" (Template "This is a response")
   ruleIds <- getResponseBody <$>
     httpJSON (setRequestBodyJSON [rule] "POST http://localhost:9000/_add-rules")
-  resp <- httpBS "GET http://localhost:9000/this/is/a/path"
+  resp <- httpBS "GET http://localhost:9000/add/rules/request"
   _ <- httpNoBody (setRequestBodyJSON (ruleIds :: Aeson.Value) "POST http://localhost:9000/_remove-rules")
   getResponseBody resp @?= "This is a response"
 
 addRulesByApi :: DecoyCtx -> Assertion
 addRulesByApi dc = do
-  let rule = fromRight undefined . compileRule $ mkRuleSpec "this/is/another/path" $ Template "This is another response"
+  let rule = fromRight undefined . compileRule $ mkRuleSpec "add/rules/api" $ Template "This is another response"
   [rId] <- map ruleId <$> addRules dc [rule]
-  resp <- httpBS "GET http://localhost:9000/this/is/another/path"
+  resp <- httpBS "GET http://localhost:9000/add/rules/api"
   getResponseBody resp @?= "This is another response"
 
   removeRules dc [rId]
-  resp2 <- httpBS "GET http://localhost:9000/this/is/another/path"
+  resp2 <- httpBS "GET http://localhost:9000/add/rules/api"
   getResponseStatusCode resp2 @?= 404
 
 addModifiersByRequest :: Assertion
 addModifiersByRequest = do
-  let rule = mkRuleSpec "this/is/a/path" (Template "{\"foo\":true}")
+  let rule = mkRuleSpec "add/mods/request" (Template "{\"foo\":true}")
   [ruleId] <- getResponseBody <$> httpJSON (setRequestBodyJSON [rule] "POST http://localhost:9000/_add-rules")
   let modifiers =
         [ mkModifierSpec (ByRequest $ request rule) (Patch [Add (Pointer [OKey "bar"]) (Aeson.String "bar")])
         , mkModifierSpec (ById ruleId) (Patch [Add (Pointer [OKey "baz"]) (Aeson.String "baz")])
         ]
   modIds <- getResponseBody <$> httpJSON (setRequestBodyJSON modifiers "POST http://localhost:9000/_add-modifiers")
-  resp <- httpBS "GET http://localhost:9000/this/is/a/path"
+  resp <- httpBS "GET http://localhost:9000/add/mods/request"
   getResponseBody resp @?= "{\"bar\":\"bar\",\"baz\":\"baz\",\"foo\":true}"
   _ <- httpNoBody (setRequestBodyJSON (modIds :: Aeson.Value) "POST http://localhost:9000/_remove-modifiers")
-  resp2 <- httpBS "GET http://localhost:9000/this/is/a/path"
+  resp2 <- httpBS "GET http://localhost:9000/add/mods/request"
   getResponseBody resp2 @?= "{\"foo\":true}"
 
 addModifiersByApi :: DecoyCtx -> Assertion
 addModifiersByApi dc = do
-  let ruleSpec = mkRuleSpec "this/is/another/path" $ Template "{\"foo\":true}"
+  let ruleSpec = mkRuleSpec "add/mods/api" $ Template "{\"foo\":true}"
   let rule = fromRight undefined $ compileRule ruleSpec
   [ruleId] <- map ruleId <$> addRules dc [rule]
   let modifiers = fromRight undefined $ traverse compileModifier
@@ -91,11 +102,11 @@ addModifiersByApi dc = do
         , mkModifierSpec (ById ruleId) (Patch [Add (Pointer [OKey "baz"]) (Aeson.String "baz")])
         ]
   modIds <- map modifierId <$> addModifiers dc modifiers
-  resp <- httpBS "GET http://localhost:9000/this/is/another/path"
+  resp <- httpBS "GET http://localhost:9000/add/mods/api"
   getResponseBody resp @?= "{\"bar\":\"bar\",\"baz\":\"baz\",\"foo\":true}"
 
   removeModifiers dc modIds
-  resp2 <- httpBS "GET http://localhost:9000/this/is/another/path"
+  resp2 <- httpBS "GET http://localhost:9000/add/mods/api"
   getResponseBody resp2 @?= "{\"foo\":true}"
 
 bodyRegex :: Assertion
@@ -103,9 +114,9 @@ bodyRegex = do
   let rule = addBodyRule MkBodyRule { regex = "test.ng"
                                     , jsonPathOpts = Nothing
                                     }
-           $ mkRuleSpec "this/is/a/path" (Template "regex matched")
+           $ mkRuleSpec "body/regex" (Template "regex matched")
   _ <- httpNoBody (setRequestBodyJSON [rule] "POST http://localhost:9000/_add-rules")
-  resp <- httpBS (setRequestBody "testing" "GET http://localhost:9000/this/is/a/path")
+  resp <- httpBS (setRequestBody "testing" "GET http://localhost:9000/body/regex")
   getResponseBody resp @?= "regex matched"
 
 jsonRegex :: Assertion
@@ -117,11 +128,11 @@ jsonRegex = do
                   , allMatch = True
                   }
                 }
-           $ mkRuleSpec "this/is/a/path" $ Template "json regex matched"
+           $ mkRuleSpec "json/regex" $ Template "json regex matched"
   _ <- httpNoBody (setRequestBodyJSON [rule] "POST http://localhost:9000/_add-rules")
   resp <- httpBS (setRequestBodyJSON
                     [aesonQQ| {field:{field2:"hello"}} |]
-                    "POST http://localhost:9000/this/is/a/path")
+                    "POST http://localhost:9000/json/regex")
   getResponseBody resp @?= "json regex matched"
 
 requestMethod :: Assertion
@@ -384,3 +395,120 @@ captureViaModifier dc = do
   removeModifiers dc [modId]
   _ <- httpNoBody "GET http://localhost:9000/modcap/ghi"
   length <$> getCapturedRequests dc "modcap" >>= (@?= 2)
+
+addRulesRaw :: LBS8.ByteString -> IO (Network.HTTP.Simple.Response LBS8.ByteString)
+addRulesRaw body =
+  httpLBS
+    . setRequestHeader H.hContentType ["application/json"]
+    $ setRequestBodyLBS body "POST http://localhost:9000/_add-rules"
+
+acceptNegotiation :: Assertion
+acceptNegotiation = do
+  let rule = setRespContentType "application/json" . mkRuleSpec "accept/neg" $ Template "{}"
+  _ <- httpNoBody (setRequestBodyJSON [rule] "POST http://localhost:9000/_add-rules")
+  let statusWithAccept accept =
+        getResponseStatusCode <$> httpBS
+          (setRequestHeader H.hAccept accept "GET http://localhost:9000/accept/neg")
+  statusWithAccept [] >>= (@?= 200)
+  statusWithAccept ["*/*"] >>= (@?= 200)
+  statusWithAccept ["text/html, application/*;q=0.9"] >>= (@?= 200)
+  statusWithAccept ["application/json"] >>= (@?= 200)
+  statusWithAccept ["text/plain"] >>= (@?= 404)
+  statusWithAccept ["text/*"] >>= (@?= 404)
+
+invalidRules :: Assertion
+invalidRules = do
+  let badRegex = addBodyRule (MkBodyRule Nothing "((") . mkRuleSpec "invalid/regex" $ Template "x"
+  isLeft (compileRule badRegex) @?= True
+  resp <- httpBS (setRequestBodyJSON [badRegex] "POST http://localhost:9000/_add-rules")
+  getResponseStatusCode resp @?= 400
+  let badStatus = setStatusCode 5 . mkRuleSpec "invalid/status" $ Template "x"
+  isLeft (compileRule badStatus) @?= True
+  let badDelay = (mkRuleSpec "invalid/delay" $ Template "x")
+  isLeft (compileRule badDelay { response = (response badDelay) { respDelayMillis = Just (-1) } }) @?= True
+  isLeft (compileRule badDelay { response = (response badDelay) { respDelayMillis = Just 1e1000 } }) @?= True
+
+noBodyField :: Assertion
+noBodyField = do
+  resp <- addRulesRaw "[{\"request\":{\"path\":\"no/body\"},\"response\":{\"type\":\"no_body\",\"statusCode\":204}}]"
+  getResponseStatusCode resp @?= 200
+  resp2 <- httpBS "GET http://localhost:9000/no/body"
+  getResponseStatusCode resp2 @?= 204
+
+idsNotReused :: Assertion
+idsNotReused = do
+  let rule = mkRuleSpec "ids/not/reused" $ Template "x"
+  [rId] :: [RuleId] <- getResponseBody <$>
+    httpJSON (setRequestBodyJSON [rule] "POST http://localhost:9000/_add-rules")
+  _ <- httpNoBody (setRequestBodyJSON [rId] "POST http://localhost:9000/_remove-rules")
+  [rId2] :: [RuleId] <- getResponseBody <$>
+    httpJSON (setRequestBodyJSON [rule] "POST http://localhost:9000/_add-rules")
+  assertBool "rule ID reused" (rId2 > rId)
+
+malformedJson :: Assertion
+malformedJson = do
+  let rule = setCaptureRequest (MkCaptureRequest "malformed" Nothing)
+           . mkRuleSpec "malformed/json" $ Template "ok"
+  _ <- httpNoBody (setRequestBodyJSON [rule] "POST http://localhost:9000/_add-rules")
+  resp <- httpBS
+    . setRequestHeader H.hContentType ["application/json"]
+    $ setRequestBodyLBS "{bad" "POST http://localhost:9000/malformed/json"
+  getResponseBody resp @?= "ok"
+  captured <- getResponseBody <$> httpJSON "GET http://localhost:9000/_captured-requests/malformed"
+  map crBody captured @?= [Aeson.String "{bad"]
+
+removeSingleId :: Assertion
+removeSingleId = do
+  let rule = mkRuleSpec "remove/single" $ Template "x"
+  [rId] :: [RuleId] <- getResponseBody <$>
+    httpJSON (setRequestBodyJSON [rule] "POST http://localhost:9000/_add-rules")
+  resp <- httpBS (setRequestBodyJSON rId "POST http://localhost:9000/_remove-rules")
+  getResponseStatusCode resp @?= 200
+  resp2 <- httpBS "GET http://localhost:9000/remove/single"
+  getResponseStatusCode resp2 @?= 404
+
+methodCaseInsensitive :: Assertion
+methodCaseInsensitive = do
+  let rule = setReqMethod "post" . mkRuleSpec "method/case" $ Template "ok"
+  _ <- httpNoBody (setRequestBodyJSON [rule] "POST http://localhost:9000/_add-rules")
+  resp <- httpBS "POST http://localhost:9000/method/case"
+  getResponseBody resp @?= "ok"
+
+repeatedQueryParams :: Assertion
+repeatedQueryParams = do
+  let rule = addQueryRule (MkKeyValRule "q" (Just "2"))
+           . mkRuleSpec "repeated/query" $ Template "q: {{query.q}}"
+  _ <- httpNoBody (setRequestBodyJSON [rule] "POST http://localhost:9000/_add-rules")
+  resp <- httpBS "GET http://localhost:9000/repeated/query?q=1&q=2"
+  getResponseBody resp @?= "q: 1"
+  resp2 <- httpBS "GET http://localhost:9000/repeated/query?q=1&q=3"
+  getResponseStatusCode resp2 @?= 404
+
+resetServer :: Assertion
+resetServer = do
+  let resetRulesFile = "reset_test_rules.json"
+      templateFile = "reset_test_template.txt"
+  writeFile templateFile "before"
+  writeFile resetRulesFile
+    "[{\"request\":{\"path\":\"from/file\"},\"response\":{\"type\":\"file\",\"body\":\"reset_test_template.txt\"}}]"
+  flip finally (removeFile resetRulesFile >> removeFile templateFile) $
+    withDecoyServer 9001 [resetRulesFile] NoLogging $ \dc -> do
+      let rule = fromRight undefined . compileRule
+               . setCaptureRequest (MkCaptureRequest "reset" Nothing)
+               . mkRuleSpec "added/rule" $ Template "{}"
+      [rId] <- map ruleId <$> addRules dc [rule]
+      _ <- httpNoBody "GET http://localhost:9001/added/rule"
+      fileResp <- httpBS "GET http://localhost:9001/from/file"
+      getResponseBody fileResp @?= "before"
+      writeFile templateFile "after"
+
+      resp <- httpNoBody "GET http://localhost:9001/_reset"
+      getResponseStatusCode resp @?= 200
+
+      getCapturedRequests dc "reset" >>= (@?= [])
+      addedResp <- httpBS "GET http://localhost:9001/added/rule"
+      getResponseStatusCode addedResp @?= 404
+      fileResp2 <- httpBS "GET http://localhost:9001/from/file"
+      getResponseBody fileResp2 @?= "after"
+      [rId2] <- map ruleId <$> addRules dc [rule]
+      assertBool "rule ID reused after reset" (rId2 > rId)

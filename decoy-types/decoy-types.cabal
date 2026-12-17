@@ -35,7 +35,8 @@ library
                       aeson >= 2 && < 3,
                       aeson-diff ^>= 1.1,
                       jsonpath ^>= 0.3,
-                      megaparsec >= 9 && < 10
+                      megaparsec >= 9 && < 10,
+                      regex-tdfa >= 1 && < 2
     hs-source-dirs:   src
     default-language: GHC2021
 

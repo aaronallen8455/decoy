@@ -43,7 +43,9 @@ module Decoy.Rule
   ) where
 
 import           Data.Aeson
+import           Control.Monad (unless)
 import           Data.Bifunctor (first)
+import           Data.Foldable (for_)
 import qualified Data.JSONPath as JP
 import qualified Data.Map.Strict as M
 import           Data.Maybe
@@ -51,6 +53,7 @@ import           Data.Scientific (Scientific)
 import qualified Data.Text as T
 import qualified Text.Megaparsec as P
 import qualified Text.Mustache as Stache
+import qualified Text.Regex.TDFA.ReadRegex as Regex
 
 -- | Identifier assigned to a rule by a server instance
 --
@@ -197,11 +200,15 @@ data CaptureRequest jsonPath = MkCaptureRequest
 data Response template = MkResponse
   { respBody :: ResponseBody template
   , respContentType :: Maybe T.Text
-    -- ^ If specified, the request's @Accept@ header must contain this value.
+    -- ^ If specified, the request's @Accept@ header must accept this content
+    -- type. Requests without an @Accept@ header, or that accept @*/*@ or a
+    -- matching @type/*@, also match.
   , respStatusCode :: Maybe Word
     -- ^ Specifies a status code for the response. @200@ is used if @Nothing@.
+    -- Must be between 100 and 599.
   , respDelayMillis :: Maybe Scientific
-    -- ^ Number of milliseconds to artificially delay the response by.
+    -- ^ Number of milliseconds to artificially delay the response by. Must
+    -- not be negative.
   } deriving (Show, Eq, Functor, Foldable, Traversable)
 
 -- | The response body that will be returned if a rule matches.
@@ -310,7 +317,7 @@ addHeaderRule
   -> RuleSpec
 addHeaderRule h r = r { request = (request r) { reqHeaderRules = h : reqHeaderRules (request r) } }
 
--- | Replace all query rules within a rule.
+-- | Replace all header rules within a rule.
 --
 -- @since 0.1.0.0
 setHeaderRules :: [KeyValRule] -> RuleSpec -> RuleSpec
@@ -388,8 +395,8 @@ setCaptureRequest c r = r { request = (request r) { reqCaptureRequest = Just c }
 setBody :: ResponseBody T.Text -> RuleSpec -> RuleSpec
 setBody b r = r { response = (response r) { respBody = b } }
 
--- | Set a content type that must be contained in the @Accept@ header
--- of a request for the rule to match.
+-- | Set the content type of the response. The request's @Accept@ header must
+-- accept this content type for the rule to match.
 --
 -- __Example:__
 --
@@ -422,14 +429,31 @@ compileRule rs = do
   body <- traverse (first show . Stache.compileTemplate "") $ response rs
   req <- compileRequest $ request rs
 
+  for_ (respStatusCode body) $ \sc ->
+    unless (sc >= 100 && sc <= 599) . Left $
+      "Invalid status code: " <> show sc <> ". Must be between 100 and 599."
+  for_ (respDelayMillis body) $ \d ->
+    unless (d >= 0 && d <= maxDelayMillis) . Left $
+      "Invalid delayMillis: " <> show d <> ". Must be between 0 and "
+        <> show maxDelayMillis <> "."
+
   Right MkRule
     { response = body
     , request = req
     , ruleId = NoId
     }
 
+-- | Maximum response delay. Keeps the delay in microseconds within the
+-- bounds of 'Int'.
+maxDelayMillis :: Scientific
+maxDelayMillis = fromIntegral (maxBound :: Int) / 1000
+
+-- | Validates and converts a 'RequestSpec' to a 'Request'.
 compileRequest :: RequestSpec -> Either String Request
 compileRequest rs = do
+  for_ (reqBodyRules rs) $ \br ->
+    first (\e -> "Invalid regex " <> show (regex br) <> ": " <> show e)
+      . Regex.parseRegex $ T.unpack (regex br)
   req <- traverse (first P.errorBundlePretty . P.runParser (JP.jsonPath P.eof) "") rs
   pure req { reqPath = pathFromText $ reqPath req
            , reqQueryRules =
@@ -450,7 +474,7 @@ instance FromJSON RuleSpec where
 instance FromJSON (Response T.Text) where
   parseJSON = withObject "response" $ \o -> do
     ty <- o .: "type"
-    val <- o .: "body"
+    val <- o .:? "body"
     MkResponse
       <$> ( case ty :: String of
               "file" -> maybe (fail "no body") (pure . File) val

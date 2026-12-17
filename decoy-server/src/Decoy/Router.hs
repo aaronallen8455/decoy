@@ -14,6 +14,7 @@ module Decoy.Router
   , matchEndpoint
   , matchRequest
   , MatchedEndpoint(..)
+  , RequestInfo(..)
   , QueryParams
   , renderTemplate
   ) where
@@ -21,6 +22,7 @@ module Decoy.Router
 import           Control.Applicative ((<|>), empty)
 import           Control.Monad
 import qualified Data.Aeson as Aeson
+import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as LBS
 import qualified Data.CaseInsensitive as CI
 import           Data.Foldable
@@ -117,16 +119,24 @@ matchPath rulePath reqPath
     checkPart (Static p) x = p == x
     checkPart (PathParam _) _ = True
 
+-- | The parts of an incoming request that rules are matched against.
+data RequestInfo = MkRequestInfo
+  { riQuery :: QueryParams
+    -- ^ Query params, using the first value of repeated params
+  , riQueryAll :: M.Map T.Text [Maybe T.Text]
+    -- ^ All values of each query param, in order
+  , riRawBody :: LBS.ByteString
+  , riJsonBody :: Maybe Aeson.Value
+  , riHeaders :: Http.RequestHeaders
+  , riMethod :: Http.Method
+  }
+
 matchEndpoint
-  :: QueryParams
-  -> LBS.ByteString
-  -> Maybe Aeson.Value
-  -> Http.RequestHeaders
-  -> Http.Method
+  :: RequestInfo
   -> Router
   -> [T.Text]
   -> Maybe MatchedEndpoint
-matchEndpoint queryParams rawBody mReqJson reqHeaders reqMeth = go [] where
+matchEndpoint reqInfo = go [] where
   go params router (part : rest) = static <|> wildcard where
     static = do
       r <- M.lookup part (staticPaths router)
@@ -137,13 +147,13 @@ matchEndpoint queryParams rawBody mReqJson reqHeaders reqMeth = go [] where
   go params router [] = asum $ do
     ep <- endpoints router
 
-    guard $ matchRequest queryParams rawBody mReqJson reqHeaders reqMeth (request $ epRule ep)
-    guard $ matchResponse reqHeaders (response $ epRule ep)
+    guard $ matchRequest reqInfo (request $ epRule ep)
+    guard $ matchResponse (riHeaders reqInfo) (response $ epRule ep)
 
     let pathParams = M.fromList $ zip (epPathParamNames ep) params
         resp = response (epRule ep)
     pure $ Just MkMatchedEndpoint
-      { responseBody = renderTemplate pathParams queryParams mReqJson
+      { responseBody = renderTemplate pathParams (riQuery reqInfo) (riJsonBody reqInfo)
                    <$> respBody resp
       , contentType = respContentType resp
       , statusCode = respStatusCode resp
@@ -153,36 +163,45 @@ matchEndpoint queryParams rawBody mReqJson reqHeaders reqMeth = go [] where
       , captureRequest = reqCaptureRequest . request $ epRule ep
       }
 
-matchRequest
-  :: QueryParams
-  -> LBS.ByteString
-  -> Maybe Aeson.Value
-  -> Http.RequestHeaders
-  -> Http.Method
-  -> Request
-  -> Bool
-matchRequest queryParams rawBody mReqJson reqHeaders reqMeth req = isJust $ do
-  guard $ matchQuery (reqQueryRules req) queryParams
+matchRequest :: RequestInfo -> Request -> Bool
+matchRequest reqInfo req = isJust $ do
+  guard $ matchQuery (reqQueryRules req) (riQueryAll reqInfo)
 
-  guard $ matchHeaders (reqHeaderRules req) reqHeaders
+  guard $ matchHeaders (reqHeaderRules req) (riHeaders reqInfo)
 
   for_ (reqContentType req) $ \ct ->
     maybe empty (guard . (ct `T.isInfixOf`) . TE.decodeUtf8Lenient)
-      $ lookup Http.hContentType reqHeaders
+      $ lookup Http.hContentType (riHeaders reqInfo)
 
-  for_ (reqMethod req)
-    $ guard . (== reqMeth) . TE.encodeUtf8
+  for_ (reqMethod req) $ \m ->
+    guard $ T.toUpper m == T.toUpper (TE.decodeUtf8Lenient $ riMethod reqInfo)
 
-  guard $ matchBody (reqBodyRules req) rawBody mReqJson
+  guard $ matchBody (reqBodyRules req) (riRawBody reqInfo) (riJsonBody reqInfo)
 
 matchResponse
   :: Http.RequestHeaders
   -> Response Stache.Template
   -> Bool
-matchResponse reqHeaders resp = isJust $
-  for_ (respContentType resp) $ \a ->
-    maybe empty (guard . (a `T.isInfixOf`) . TE.decodeUtf8Lenient)
-      $ lookup Http.hAccept reqHeaders
+matchResponse reqHeaders resp =
+  case (respContentType resp, lookup Http.hAccept reqHeaders) of
+    (Just ct, Just accept) -> acceptsContentType ct accept
+    _ -> True
+
+-- | Whether an @Accept@ header value accepts the given content type. The
+-- content type matches if it is contained in the header (for backwards
+-- compatibility) or if the header contains a matching @*/*@ or @type/*@
+-- media range.
+acceptsContentType :: T.Text -> BS.ByteString -> Bool
+acceptsContentType ct acceptBS =
+    ct `T.isInfixOf` accept || any rangeMatches mediaRanges
+  where
+    accept = TE.decodeUtf8Lenient acceptBS
+    mediaRanges = T.toLower . T.strip . T.takeWhile (/= ';') <$> T.splitOn "," accept
+    ctType = T.toLower . T.strip $ T.takeWhile (/= '/') ct
+    rangeMatches range = case T.splitOn "/" range of
+      ["*", "*"] -> True
+      [ty, "*"] -> ty == ctType
+      _ -> False
 
 matchBody :: [BodyRule [JP.JSONPathElement]] -> LBS.ByteString -> Maybe Aeson.Value -> Bool
 matchBody bodyRules rawBody mBodyJson = all match bodyRules where
@@ -197,12 +216,15 @@ matchBody bodyRules rawBody mBodyJson = all match bodyRules where
           other -> Aeson.encode other Regex.=~ regex rule
     _ -> False
 
-matchQuery :: KeyValRules -> QueryParams -> Bool
+-- | A query rule matches if any of the values for the param satisfy it.
+matchQuery :: KeyValRules -> M.Map T.Text [Maybe T.Text] -> Bool
 matchQuery queryRules queryMap = and $ (`map` M.toList queryRules) $
   \(name, mVal) ->
     case M.lookup name queryMap of
       Nothing -> False
-      Just qv -> maybe (const True) (maybe False . (==)) mVal qv
+      Just qvs -> case mVal of
+        Nothing -> True
+        Just expected -> Just expected `elem` qvs
 
 matchHeaders :: KeyValRules -> Http.RequestHeaders -> Bool
 matchHeaders headerRules reqHeaders

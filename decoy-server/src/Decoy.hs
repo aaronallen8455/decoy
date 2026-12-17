@@ -32,7 +32,7 @@ import qualified Control.Concurrent.Async as Async
 import           Control.Concurrent.MVar
 import           Control.Concurrent.STM
 import           Control.DeepSeq (($!!))
-import           Control.Exception (bracket)
+import           Control.Exception (bracket, throwIO)
 import           Control.Monad (foldM, unless, void, when)
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Diff as AD
@@ -46,7 +46,7 @@ import qualified Data.IntSet as IS
 import qualified Data.List as List
 import qualified Data.JSONPath as JP
 import qualified Data.Map.Strict as M
-import           Data.Maybe (fromMaybe, mapMaybe)
+import           Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
 import qualified Data.Sequence as Seq
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
@@ -73,8 +73,11 @@ import           Decoy.Rule as Rule
 data DecoyCtx = DC
   { dcRouter :: TVar R.Router
   , dcRuleIds :: TVar (M.Map Rule.RuleId [Rule.PathPart])
+  , dcNextRuleId :: TVar Rule.RuleId
+    -- ^ IDs are never reused, even after a reset
   , dcFileCache :: MVar FileCache
   , dcModifiers :: TVar (M.Map ModifierId ModifierWithId)
+  , dcNextModifierId :: TVar ModifierId
   , dcRulesFiles :: [FilePath]
   , dcCapturedRequests :: TVar (M.Map T.Text CapturedRequests)
   }
@@ -170,12 +173,13 @@ withDecoyServer
   -> IO a
 withDecoyServer port rulesFiles loggingOpt cont = do
   dc <- initDecoyCtx rulesFiles
-  withConfig port loggingOpt $ \cfg ->
-    Async.withAsync (Warp.run port $ app cfg dc)
-      $ \_ -> cont dc
+  ready <- newEmptyMVar
+  Async.withAsync (runServer port loggingOpt dc ready) $ \server -> do
+    waitForServer ready server
+    cont dc
 
 -- | Run a decoy server in the returned @Async@. The caller is responsible for
--- canceling the async.
+-- canceling the async. Returns once the server is accepting connections.
 --
 -- @since 0.1.0.0
 decoyServerAsync
@@ -185,10 +189,30 @@ decoyServerAsync
   -> IO (DecoyCtx, Async.Async ())
 decoyServerAsync port rulesFiles loggingOpt = do
   dc <- initDecoyCtx rulesFiles
-  async <- Async.async $
-    withConfig port loggingOpt $ \cfg ->
-      Warp.run port $ app cfg dc
-  pure (dc, async)
+  ready <- newEmptyMVar
+  server <- Async.async $ runServer port loggingOpt dc ready
+  waitForServer ready server
+  pure (dc, server)
+
+-- | Runs the server, filling the given @MVar@ once it is accepting connections.
+runServer :: Warp.Port -> LoggingOpt -> DecoyCtx -> MVar () -> IO ()
+runServer port loggingOpt dc ready =
+  withConfig port loggingOpt $ \cfg ->
+    Warp.runSettings settings $ app cfg dc
+  where
+    settings = Warp.setPort port
+             . Warp.setBeforeMainLoop (void $ tryPutMVar ready ())
+             $ Warp.defaultSettings
+
+-- | Waits until the server is accepting connections, rethrowing any exception
+-- that occurred during startup, such as the port being unavailable.
+waitForServer :: MVar () -> Async.Async () -> IO ()
+waitForServer ready server = do
+  result <- Async.race (readMVar ready) (Async.waitCatch server)
+  case result of
+    Left () -> pure ()
+    Right (Left err) -> throwIO err
+    Right (Right ()) -> fail "Decoy server exited during startup"
 
 -- | Run a decoy server synchronously given a port and optional rules files.
 --
@@ -259,11 +283,15 @@ initDecoyCtx rulesFiles = do
   initRouter <- newTVarIO R.emptyRouter
   initFileCache <- newMVar mempty
   initRuleIds <- newTVarIO mempty
+  initNextRuleId <- newTVarIO initRuleId
   initModifiers <- newTVarIO mempty
+  initNextModifierId <- newTVarIO initModifierId
   initCapturedRequests <- newTVarIO mempty
   let dc = DC
         { dcRouter = initRouter
         , dcRuleIds = initRuleIds
+        , dcNextRuleId = initNextRuleId
+        , dcNextModifierId = initNextModifierId
         , dcRulesFiles = rulesFiles
         , dcFileCache = initFileCache
         , dcModifiers = initModifiers
@@ -280,11 +308,11 @@ addRules dc = atomically . addRulesSTM dc
 
 addRulesSTM :: DecoyCtx -> [Rule] -> STM [RuleWithId]
 addRulesSTM dc ruleSpecs = do
-  rIds <- readTVar (dcRuleIds dc)
-  let nextId = maybe initRuleId (succ . fst) (M.lookupMax rIds)
-      rules = zipWith (\i r -> (i, r { ruleId = i })) [nextId ..] ruleSpecs
+  nextId <- readTVar (dcNextRuleId dc)
+  let rules = zipWith (\i r -> (i, r { ruleId = i })) [nextId ..] ruleSpecs
       pathsWithIds = fmap (fmap (reqPath . request)) rules
-  writeTVar (dcRuleIds dc) $! rIds <> M.fromList pathsWithIds
+  writeTVar (dcNextRuleId dc) $! iterate succ nextId !! length rules
+  modifyTVar' (dcRuleIds dc) (<> M.fromList pathsWithIds)
   modifyTVar' (dcRouter dc) $ R.addRouterRules (snd <$> rules)
   pure $ snd <$> rules
 
@@ -317,11 +345,11 @@ withRules dc rules action =
 -- @since 0.1.0.0
 addModifiers :: DecoyCtx -> [Modifier] -> IO [ModifierWithId]
 addModifiers dc modifiers = atomically $ do
-  mods <- readTVar (dcModifiers dc)
-  let nextModId = maybe initModifierId (succ . fst) $ M.lookupMax mods
-      newModifiers =
+  nextModId <- readTVar (dcNextModifierId dc)
+  let newModifiers =
         zipWith (\i m -> (i, m { modifierId = i })) [nextModId ..] modifiers
-  writeTVar (dcModifiers dc) $! mods <> M.fromList newModifiers
+  writeTVar (dcNextModifierId dc) $! iterate succ nextModId !! length modifiers
+  modifyTVar' (dcModifiers dc) (<> M.fromList newModifiers)
   pure $ snd <$> newModifiers
 
 -- | Remove given modifiers from a decoy server.
@@ -345,6 +373,8 @@ withModifiers dc rules action =
 -- | Resets a running server to its initial state. The reset is atomic:
 -- concurrent requests observe either the state before or after the reset.
 -- If the rules files fail to load, the server state is left unchanged.
+-- Cached template files are reloaded. Rule and modifier IDs are not reused
+-- after a reset.
 --
 -- @since 0.1.0.0
 reset :: DecoyCtx -> IO ()
@@ -356,6 +386,7 @@ reset dc = do
     writeTVar (dcRouter dc) R.emptyRouter
     writeTVar (dcCapturedRequests dc) mempty
     void $ addRulesSTM dc rules
+  modifyMVar_ (dcFileCache dc) . const $ pure mempty
 
 -- | Get all captured requests for the given endpoint identifier, in the order
 -- they were received.
@@ -452,10 +483,11 @@ app cfg dc req respHandler = do
         dropEmpty ("" : rest) = rest
         dropEmpty x = x
       reqPath = removeTrailingEmpty $ Wai.pathInfo req
-      queryMap = M.mapKeys TE.decodeUtf8Lenient
-               . fmap (fmap TE.decodeUtf8Lenient)
-               . M.fromList
-               $ Wai.queryString req
+      queryAll = M.fromListWith (flip (<>))
+        [ (TE.decodeUtf8Lenient k, [TE.decodeUtf8Lenient <$> v])
+        | (k, v) <- Wai.queryString req
+        ]
+      queryMap = M.mapMaybe listToMaybe queryAll
       reqHeaders = Wai.requestHeaders req
       reqMethod = Wai.requestMethod req
   reqBodyBS <- Wai.strictRequestBody req
@@ -478,11 +510,11 @@ app cfg dc req respHandler = do
             $ "Invalid JSON: " <> BS8.pack err
         Right rules -> do
           newRules <- addRules dc rules
-          logVerboseInfo cfg $ "Added modifiers: " <> Log.toLogStr (show newRules)
+          logVerboseInfo cfg $ "Added rules: " <> Log.toLogStr (show newRules)
           respHandler $ jsonResponse (ruleId <$> newRules)
 
     ["_remove-rules"] ->
-      case Aeson.parseEither Aeson.parseJSON
+      case Aeson.parseEither parseIds
              =<< maybe (Left "No body") Right
              =<< eReqBodyJson of
         Left err -> do
@@ -512,7 +544,7 @@ app cfg dc req respHandler = do
           respHandler $ jsonResponse (modifierId <$> newMods)
 
     ["_remove-modifiers"] ->
-      case Aeson.parseEither Aeson.parseJSON
+      case Aeson.parseEither parseIds
              =<< maybe (Left "No body") Right
              =<< eReqBodyJson of
         Left err -> do
@@ -548,48 +580,64 @@ app cfg dc req respHandler = do
       respHandler $ Wai.responseLBS Http.ok200 [] "Captured requests cleared"
 
     _ -> do
+      -- Requests to user routes aren't rejected if their body isn't valid
+      -- JSON. The body is treated as non-JSON instead.
+      mReqJson <- case eReqBodyJson of
+        Left err -> do
+          logVerboseErr cfg $ "Request body is not valid JSON: " <> Log.toLogStr err
+          pure Nothing
+        Right mJson -> pure mJson
+      let reqInfo = R.MkRequestInfo
+            { R.riQuery = queryMap
+            , R.riQueryAll = queryAll
+            , R.riRawBody = reqBodyBS
+            , R.riJsonBody = mReqJson
+            , R.riHeaders = reqHeaders
+            , R.riMethod = reqMethod
+            }
+      -- Match rules and modifiers and capture the request in a single
+      -- transaction so that the request observes a consistent server state.
+      mMatched <- atomically $ do
+        router <- readTVar $ dcRouter dc
+        for (R.matchEndpoint reqInfo router reqPath) $ \matched -> do
+          modifiers <- readTVar (dcModifiers dc)
+          let matchedModifiers =
+                filter
+                  (matchModifier (R.matchedRuleId matched) reqInfo reqPath)
+                  (M.elems modifiers)
+              ruleCapture =
+                [ (capture, R.pathParams matched)
+                | Just capture <- [R.captureRequest matched]
+                ]
+          for_ (ruleCapture <> modifierCaptures reqPath matchedModifiers) $
+            \(capture, pathParams) ->
+              captureRequestSTM dc capture $
+                mkCapturedRequest req queryMap reqBodyBS mReqJson pathParams
+          pure (matched, matchedModifiers)
       respHandler =<<
-        case eReqBodyJson of
-          Left err -> pure . Wai.responseLBS Http.badRequest400 []
-                        $ "Invalid JSON: " <> BS8.pack err
-          Right mReqJson -> do
-            -- Match rules and modifiers and capture the request in a single
-            -- transaction so that the request observes a consistent server state.
-            mMatched <- atomically $ do
-              router <- readTVar $ dcRouter dc
-              for (R.matchEndpoint queryMap reqBodyBS mReqJson reqHeaders reqMethod router reqPath) $ \matched -> do
-                modifiers <- readTVar (dcModifiers dc)
-                let matchedModifiers =
-                      filter
-                        (matchModifier (R.matchedRuleId matched) queryMap reqBodyBS mReqJson reqHeaders reqMethod reqPath)
-                        (M.elems modifiers)
-                    ruleCapture =
-                      [ (capture, R.pathParams matched)
-                      | Just capture <- [R.captureRequest matched]
-                      ]
-                for_ (ruleCapture <> modifierCaptures reqPath matchedModifiers) $
-                  \(capture, pathParams) ->
-                    captureRequestSTM dc capture $
-                      mkCapturedRequest req queryMap reqBodyBS mReqJson pathParams
-                pure (matched, matchedModifiers)
-            case mMatched of
-              Nothing -> do
-                logErr cfg $ "No rule matched: " <>
-                  if verbose cfg
-                     then Log.toLogStr (show req)
-                     else Log.toLogStr (Wai.rawPathInfo req)
-                pure $ Wai.responseLBS Http.notFound404 [] "No rule matched"
-              Just (matched, matchedModifiers) -> do
-                let logEndpoint =
-                      logMatchedEndpoint cfg reqMethod (Wai.rawPathInfo req <> Wai.rawQueryString req) (R.statusCode matched)
-                handleMatchedEndpoint
-                  cfg
-                  logEndpoint
-                  queryMap
-                  mReqJson
-                  (dcFileCache dc)
-                  matched
-                  matchedModifiers
+        case mMatched of
+          Nothing -> do
+            logErr cfg $ "No rule matched: " <>
+              if verbose cfg
+                 then Log.toLogStr (show req)
+                 else Log.toLogStr (Wai.rawPathInfo req)
+            pure $ Wai.responseLBS Http.notFound404 [] "No rule matched"
+          Just (matched, matchedModifiers) -> do
+            let logEndpoint =
+                  logMatchedEndpoint cfg reqMethod (Wai.rawPathInfo req <> Wai.rawQueryString req) (R.statusCode matched)
+            handleMatchedEndpoint
+              cfg
+              logEndpoint
+              queryMap
+              mReqJson
+              (dcFileCache dc)
+              matched
+              matchedModifiers
+
+-- | Parses either a single ID or an array of IDs.
+parseIds :: Aeson.FromJSON a => Aeson.Value -> Aeson.Parser [a]
+parseIds v@Aeson.Array{} = Aeson.parseJSON v
+parseIds v = pure <$> Aeson.parseJSON v
 
 logInfo :: Config -> Log.LogStr -> IO ()
 logInfo cfg msg =
@@ -645,11 +693,18 @@ handleMatchedEndpoint cfg logSuccess queryParams mReqJson fileCacheMVar
             Nothing -> Http.mkStatus (fromIntegral sc) mempty
             Just c -> c
 
+  let applyPatches r =
+        case applyModifierPatches matchedModifiers r of
+          Right patched -> pure patched
+          Left err -> do
+            logErr cfg $ "Failed to apply modifiers "
+              <> Log.toLogStr (show (modifierId <$> matchedModifiers))
+              <> ": " <> Log.toLogStr err
+            pure r
+
   eRespLBS <- case responseBody of
     Template resp -> do
-      let r = applyModifierPatches matchedModifiers
-            . LBS.fromStrict
-            $ TE.encodeUtf8 resp
+      r <- applyPatches . LBS.fromStrict $ TE.encodeUtf8 resp
       pure . Right $ Just r
     File file -> do
       eContent <- getFileCache fileCacheMVar file
@@ -663,7 +718,7 @@ handleMatchedEndpoint cfg logSuccess queryParams mReqJson fileCacheMVar
           logErr cfg $ "Failed to render response: " <> Log.toLogStr r
           pure . Left $ Wai.responseLBS Http.status500 [] r
         Right content -> do
-          let r = applyModifierPatches matchedModifiers
+          r <- applyPatches
                 . LBS.fromStrict . TE.encodeUtf8
                 $ R.renderTemplate pathParams queryParams mReqJson content
           pure . Right $ Just r
@@ -693,31 +748,28 @@ modifierCaptures path modifiers =
 
 matchModifier
   :: RuleId
-  -> R.QueryParams
-  -> LBS.ByteString
-  -> Maybe Aeson.Value
-  -> Http.RequestHeaders
-  -> Http.Method
+  -> R.RequestInfo
   -> [T.Text]
   -> ModifierWithId
   -> Bool
-matchModifier ruleId queryMap reqBodyBS mReqJson reqHeaders reqMethod path modifier =
+matchModifier ruleId reqInfo path modifier =
   case matcher modifier of
     ById rId -> rId == ruleId
     ByRequest req ->
       R.matchPath (reqPath req) path
       &&
-      R.matchRequest queryMap reqBodyBS mReqJson reqHeaders reqMethod req
+      R.matchRequest reqInfo req
 
-applyModifierPatches :: [ModifierWithId] -> LBS.ByteString -> LBS.ByteString
-applyModifierPatches [] bs = bs
+-- | Applies the patches of all matched modifiers to a JSON response body.
+applyModifierPatches :: [ModifierWithId] -> LBS.ByteString -> Either String LBS.ByteString
+applyModifierPatches [] bs = Right bs
 applyModifierPatches modifiers bs =
-  case Aeson.decode bs of
-    Nothing -> bs
-    Just val ->
+  case Aeson.eitherDecode bs of
+    Left err -> Left $ "Response body is not valid JSON: " <> err
+    Right val ->
       case foldM (flip AD.patch) val (jsonPatch <$> modifiers) of
-        Aeson.Error _ -> bs
-        Aeson.Success patched -> Aeson.encode patched
+        Aeson.Error err -> Left err
+        Aeson.Success patched -> Right $ Aeson.encode patched
 
 -- | Get template file contents from cache or read from disk and add to cache
 getFileCache

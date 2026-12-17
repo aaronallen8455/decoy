@@ -7,14 +7,16 @@ in static files. Responses use mustache templating with access to variables
 from JSON request bodies, URL parameters, and query string arguments.
 
 ## Basic usage
-Decoy can used as either a standalone executable or as a Haskell library.
+Decoy can be used as either a standalone executable or as a Haskell library.
 
 ### Executable
-The Decoy exectuable starts a mock server on the port specified by the
-`DECOY_PORT` environment variable (defaults to 9000 if not specified). You can
-also supply a path to one or more files containing rule specifications via the
-`DECOY_RULE_FILES` environment variable. Multiple files can be specified using
-whitespace separation.
+The Decoy executable starts a mock server. It accepts the following options:
+
+- `-p, --port PORT`: the port to listen on (defaults to 9000).
+- `-f, --rules-file FILE`: a file containing an array of rule specifications
+  to load on startup. Can be given multiple times.
+- `-q, --quiet`: suppress all logging.
+- `-v, --verbose`: log all requests and responses.
 
 ### Library
 Haskell projects can take advantage of the API for manipulating running server
@@ -28,18 +30,52 @@ the rule to be matched by a request. Rules can be supplied to the server by
 giving it the path to a static file containing JSON specifications for rules or
 by adding rules to server dynamically while it is running.
 
-To add a rules dynamically, send a post request to the `_add-rules` endpoint
+To add rules dynamically, send a post request to the `_add-rules` endpoint
 with an array of JSON specifications for the rules to be added as the request
 body. The response will be a JSON array of the IDs assigned to those rules in
 the order they were sent. For example, if the server is running on port 9000,
 the request would be sent to `http://localhost:9000/_add-rules`. The JSON for
 specifying a rule is outlined below.
 
-Rules can be removed from a server using the `_remove-rules`
-endpoint which take as the request body an array of rule IDs or a single rule
-ID respectively.
+Rules can be removed from a server using the `_remove-rules` endpoint, which
+takes as the request body either an array of rule IDs or a single rule ID. IDs
+are never reused, so a stale ID can't remove a different rule.
 
-The server can be reset to to its initial state by hitting the `_reset` endpoint.
+The server can be reset to its initial state by hitting the `_reset` endpoint.
+This removes all rules and modifiers, reloads the rules files, clears captured
+requests, and reloads any cached template files.
+
+### Matching
+- If a rule specifies a response `contentType`, the request's `Accept` header
+  must accept it. Requests without an `Accept` header, or that accept `*/*` or
+  a matching `type/*`, also match.
+- Request methods are matched case-insensitively.
+- If a query param is repeated, a query rule matches if any of its values
+  match. Templates and captured requests use the first value.
+- If a request's `Content-Type` contains `json` but its body isn't valid JSON,
+  the body is treated as non-JSON: body rules with a `jsonPathOpts` won't match
+  it.
+
+### Modifiers
+Modifiers apply a [JSON patch](https://jsonpatch.com) to the responses of
+matching rules, which is useful for tweaking a response for a specific test
+scenario. Add them by sending an array of modifier specifications to the
+`_add-modifiers` endpoint, which responds with an array of the assigned
+modifier IDs. Remove them with `_remove-modifiers`, which takes either an array
+of modifier IDs or a single ID. A modifier has the form:
+
+```json
+{
+  "matcher": { "type": "request", "value": { "path": "users/:userId" } },
+  "jsonPatch": [{ "op": "add", "path": "/admin", "value": true }]
+}
+```
+
+The `matcher` is either `{"type": "request", "value": <request>}`, where
+`<request>` has the same form as a rule's `request` object, or
+`{"type": "rule_id", "value": <ruleId>}`, which matches requests that match the
+rule with that ID. Modifiers only apply to JSON responses; if a patch can't be
+applied, the unmodified response is returned and an error is logged.
 
 ### Capturing requests
 A rule's `request` object can include a `captureRequest` field so that requests
@@ -68,7 +104,8 @@ Each captured request is a JSON object of the form:
 
 Header names are lowercased and values of repeated headers are joined with
 `", "`. Bodies are only parsed as JSON if the request's `Content-Type` contains
-`json`; otherwise they are represented as JSON strings, or `null` if empty.
+`json` and the body is valid JSON; otherwise they are represented as JSON
+strings, or `null` if empty.
 
 - `GET _captured-requests/<endpointIdentifier>` returns a JSON array of all
   requests captured under that identifier, in the order they were received.
