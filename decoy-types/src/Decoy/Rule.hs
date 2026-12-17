@@ -140,7 +140,8 @@ data RequestF keyValRules urlPath jsonPath = MkRequest
   , reqBodyRules :: [BodyRule jsonPath]
   , reqCaptureRequest :: Maybe (CaptureRequest jsonPath)
     -- ^ If specified, requests matching this rule are retained by the server
-    -- so they can be retrieved later.
+    -- so they can be retrieved later. For a modifier's 'ByRequest' matcher,
+    -- requests are captured whenever the modifier is applied.
   } deriving (Show, Eq, Functor, Foldable, Traversable)
 
 type KeyValRules = M.Map T.Text (Maybe T.Text) -- TODO ignore vs require no value

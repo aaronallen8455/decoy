@@ -10,6 +10,7 @@ module Decoy.Router
   , removeRouterRules
   , removeRouterRule
   , matchPath
+  , pathParamsFor
   , matchEndpoint
   , matchRequest
   , MatchedEndpoint(..)
@@ -98,6 +99,12 @@ data MatchedEndpoint = MkMatchedEndpoint
   , delayMillis :: Maybe Scientific
   , captureRequest :: Maybe (CaptureRequest [JP.JSONPathElement])
   }
+
+-- | Extract path params from a request path given a path pattern. Assumes
+-- that the path has already been matched using 'matchPath'.
+pathParamsFor :: [PathPart] -> [T.Text] -> M.Map T.Text T.Text
+pathParamsFor rulePath reqPath =
+  M.fromList [ (name, part) | (PathParam name, part) <- zip rulePath reqPath ]
 
 matchPath
   :: [PathPart]

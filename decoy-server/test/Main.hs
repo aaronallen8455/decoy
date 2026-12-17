@@ -42,6 +42,7 @@ tests dc = testGroup "Tests"
   , testCase "Capture body via request" captureRequestByRequest
   , testCase "Capture body via API" (captureRequestByApi dc)
   , testCase "Clear captured requests" (clearCaptured dc)
+  , testCase "Capture via modifier" (captureViaModifier dc)
   -- TODO reset endpoint
   ]
 
@@ -360,3 +361,26 @@ clearCaptured dc = do
   -- Capturing still works after clearing
   hitBoth
   counts >>= (@?= (1, 1, 1))
+
+captureViaModifier :: DecoyCtx -> Assertion
+captureViaModifier dc = do
+  let ruleSpec = mkRuleSpec "modcap/:ruleParam" $ Template "{\"foo\":true}"
+      rule = fromRight undefined $ compileRule ruleSpec
+      modReq = (mkRequestSpec "modcap/:modParam")
+        { reqCaptureRequest = Just (MkCaptureRequest "modcap" (Just "$.pathParams.modParam")) }
+      modifier = fromRight undefined . compileModifier
+        $ mkModifierSpec (ByRequest modReq) (Patch [Add (Pointer [OKey "bar"]) (Aeson.Bool True)])
+  _ <- addRules dc [rule]
+  [modId] <- map modifierId <$> addModifiers dc [modifier]
+  resp <- httpBS "GET http://localhost:9000/modcap/abc"
+  getResponseBody resp @?= "{\"bar\":true,\"foo\":true}"
+  _ <- httpNoBody "GET http://localhost:9000/modcap/def"
+  captured <- getCapturedRequests dc "modcap"
+  map crPathParams captured @?= [M.fromList [("modParam", "abc")], M.fromList [("modParam", "def")]]
+  byKey <- getCapturedRequestsByKey dc "modcap" "abc"
+  map crPath byKey @?= ["/modcap/abc"]
+
+  -- No longer captured once the modifier is removed
+  removeModifiers dc [modId]
+  _ <- httpNoBody "GET http://localhost:9000/modcap/ghi"
+  length <$> getCapturedRequests dc "modcap" >>= (@?= 2)

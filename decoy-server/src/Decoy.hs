@@ -553,16 +553,25 @@ app cfg dc req respHandler = do
           Left err -> pure . Wai.responseLBS Http.badRequest400 []
                         $ "Invalid JSON: " <> BS8.pack err
           Right mReqJson -> do
-            -- Match, capture, and read modifiers in a single transaction so
-            -- that the request observes a consistent server state.
+            -- Match rules and modifiers and capture the request in a single
+            -- transaction so that the request observes a consistent server state.
             mMatched <- atomically $ do
               router <- readTVar $ dcRouter dc
               for (R.matchEndpoint queryMap reqBodyBS mReqJson reqHeaders reqMethod router reqPath) $ \matched -> do
-                for_ (R.captureRequest matched) $ \capture ->
-                  captureRequestSTM dc capture $
-                    mkCapturedRequest req queryMap reqBodyBS mReqJson (R.pathParams matched)
                 modifiers <- readTVar (dcModifiers dc)
-                pure (matched, modifiers)
+                let matchedModifiers =
+                      filter
+                        (matchModifier (R.matchedRuleId matched) queryMap reqBodyBS mReqJson reqHeaders reqMethod reqPath)
+                        (M.elems modifiers)
+                    ruleCapture =
+                      [ (capture, R.pathParams matched)
+                      | Just capture <- [R.captureRequest matched]
+                      ]
+                for_ (ruleCapture <> modifierCaptures reqPath matchedModifiers) $
+                  \(capture, pathParams) ->
+                    captureRequestSTM dc capture $
+                      mkCapturedRequest req queryMap reqBodyBS mReqJson pathParams
+                pure (matched, matchedModifiers)
             case mMatched of
               Nothing -> do
                 logErr cfg $ "No rule matched: " <>
@@ -570,12 +579,8 @@ app cfg dc req respHandler = do
                      then Log.toLogStr (show req)
                      else Log.toLogStr (Wai.rawPathInfo req)
                 pure $ Wai.responseLBS Http.notFound404 [] "No rule matched"
-              Just (matched, modifiers) -> do
-                let matchedModifiers =
-                      filter
-                        (matchModifier (R.matchedRuleId matched) queryMap reqBodyBS mReqJson reqHeaders reqMethod reqPath)
-                        (M.elems modifiers)
-                    logEndpoint =
+              Just (matched, matchedModifiers) -> do
+                let logEndpoint =
                       logMatchedEndpoint cfg reqMethod (Wai.rawPathInfo req <> Wai.rawQueryString req) (R.statusCode matched)
                 handleMatchedEndpoint
                   cfg
@@ -673,6 +678,18 @@ handleMatchedEndpoint cfg logSuccess queryParams mReqJson fileCacheMVar
 
 allHttpStatuses :: M.Map Int Http.Status
 allHttpStatuses = M.fromList $ (\x -> (Http.statusCode x, x)) <$> [minBound .. maxBound]
+
+-- | Captures specified by the request matchers of matched modifiers, paired
+-- with the path params extracted using each modifier's path.
+modifierCaptures
+  :: [T.Text]
+  -> [ModifierWithId]
+  -> [(CaptureRequest [JP.JSONPathElement], M.Map T.Text T.Text)]
+modifierCaptures path modifiers =
+  [ (capture, R.pathParamsFor (reqPath req) path)
+  | MkModifier { matcher = ByRequest req } <- modifiers
+  , Just capture <- [reqCaptureRequest req]
+  ]
 
 matchModifier
   :: RuleId

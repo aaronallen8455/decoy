@@ -49,6 +49,10 @@ matching that rule are retained, allowing tests to assert against them:
 "captureRequest": { "endpointIdentifier": "createUser", "pathToKey": "$.body.userId" }
 ```
 
+Modifiers that use a `request` matcher can also specify `captureRequest`, in
+which case requests that the modifier is applied to are captured. Path params
+are named according to the modifier's path.
+
 Each captured request is a JSON object of the form:
 
 ```json
