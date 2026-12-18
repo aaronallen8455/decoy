@@ -99,7 +99,7 @@ data MatchedEndpoint = MkMatchedEndpoint
   , pathParams :: M.Map T.Text T.Text
   , matchedRuleId :: RuleId
   , delayMillis :: Maybe Scientific
-  , captureRequest :: Maybe (CaptureRequest [JP.JSONPathElement])
+  , recordRequests :: Maybe (RecordRequests [JP.JSONPathElement])
   }
 
 -- | Extract path params from a request path given a path pattern. Assumes
@@ -160,7 +160,7 @@ matchEndpoint reqInfo = go [] where
       , pathParams
       , matchedRuleId = ruleId $ epRule ep
       , delayMillis = respDelayMillis resp
-      , captureRequest = reqCaptureRequest . request $ epRule ep
+      , recordRequests = reqRecordRequests . request $ epRule ep
       }
 
 matchRequest :: RequestInfo -> Request -> Bool

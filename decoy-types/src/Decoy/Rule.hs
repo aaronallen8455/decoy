@@ -15,7 +15,7 @@ module Decoy.Rule
   , RequestSpec
   , JsonPathOpts(..)
   , BodyRule(..)
-  , CaptureRequest(..)
+  , RecordRequests(..)
   , KeyValRule(..)
   , KeyValRules
   , PathPart(..)
@@ -36,7 +36,7 @@ module Decoy.Rule
   , setReqContentType
   , addBodyRule
   , setBodyRules
-  , setCaptureRequest
+  , setRecordRequests
   , setBody
   , setRespContentType
   , setStatusCode
@@ -128,7 +128,7 @@ mkRequestSpec urlPath =
     , reqContentType = mempty
     , reqHeaderRules = mempty
     , reqBodyRules = mempty
-    , reqCaptureRequest = Nothing
+    , reqRecordRequests = Nothing
     }
 
 -- | Request portion of a rule.
@@ -141,10 +141,10 @@ data RequestF keyValRules urlPath jsonPath = MkRequest
   , reqContentType :: Maybe T.Text
   , reqHeaderRules :: keyValRules
   , reqBodyRules :: [BodyRule jsonPath]
-  , reqCaptureRequest :: Maybe (CaptureRequest jsonPath)
+  , reqRecordRequests :: Maybe (RecordRequests jsonPath)
     -- ^ If specified, requests matching this rule are retained by the server
     -- so they can be retrieved later. For a modifier's 'ByRequest' matcher,
-    -- requests are captured whenever the modifier is applied.
+    -- requests are recorded whenever the modifier is applied.
   } deriving (Show, Eq, Functor, Foldable, Traversable)
 
 type KeyValRules = M.Map T.Text (Maybe T.Text) -- TODO ignore vs require no value
@@ -182,16 +182,16 @@ data BodyRule jsonPath = MkBodyRule
 
 -- | Specifies that requests matching a rule should be retained by the server
 -- so that they can be retrieved later, such as for making assertions in tests.
--- See 'Decoy.CapturedRequest.CapturedRequest' for what is retained.
+-- See 'Decoy.RecordedRequest.RecordedRequest' for what is retained.
 --
 -- @since 0.1.0.0
-data CaptureRequest jsonPath = MkCaptureRequest
-  { endpointIdentifier :: T.Text
-    -- ^ Identifier used to retrieve the captured requests.
-  , pathToKey :: Maybe jsonPath
-    -- ^ An optional JSON path into the JSON representation of the captured
+data RecordRequests jsonPath = MkRecordRequests
+  { recordName :: T.Text
+    -- ^ Name used to retrieve the recorded requests.
+  , recordKeyPath :: Maybe jsonPath
+    -- ^ An optional JSON path into the JSON representation of the recorded
     -- request, e.g. @$.body.userId@ or @$.query.id@. The value(s) at this path
-    -- are used as lookup keys for retrieving specific captured requests.
+    -- are used as lookup keys for retrieving specific recorded requests.
   } deriving (Show, Eq, Functor, Foldable, Traversable)
 
 -- | The response portion of a rule.
@@ -382,12 +382,12 @@ setBodyRules b r = r { request = (request r) { reqBodyRules = b } }
 -- __Example:__
 --
 -- @
--- setCaptureRequest (MkCaptureRequest "createUser" (Just "$.body.userId")) someRule
+-- setRecordRequests (MkRecordRequests "createUser" (Just "$.body.userId")) someRule
 -- @
 --
 -- @since 0.1.0.0
-setCaptureRequest :: CaptureRequest T.Text -> RuleSpec -> RuleSpec
-setCaptureRequest c r = r { request = (request r) { reqCaptureRequest = Just c } }
+setRecordRequests :: RecordRequests T.Text -> RuleSpec -> RuleSpec
+setRecordRequests c r = r { request = (request r) { reqRecordRequests = Just c } }
 
 -- | Replace the response body of a rule.
 --
@@ -495,7 +495,7 @@ instance FromJSON RequestSpec where
     <*> o .:? "contentType"
     <*> o .:? "headerRules" .!= []
     <*> o .:? "bodyRules" .!= []
-    <*> o .:? "captureRequest"
+    <*> o .:? "recordRequests"
 
 instance FromJSON (JsonPathOpts T.Text) where
   parseJSON = withObject "JSON path opts" $ \o ->
@@ -546,7 +546,7 @@ instance ToJSON RequestSpec where
     , "contentType" .= reqContentType r
     , "headerRules".= reqHeaderRules r
     , "bodyRules" .= reqBodyRules r
-    , "captureRequest" .= reqCaptureRequest r
+    , "recordRequests" .= reqRecordRequests r
     ]
 
 instance ToJSON (BodyRule T.Text) where
@@ -567,14 +567,14 @@ instance ToJSON (JsonPathOpts T.Text) where
     , "allMatch" .= allMatch o
     ]
 
-instance FromJSON (CaptureRequest T.Text) where
-  parseJSON = withObject "capture request" $ \o ->
-    MkCaptureRequest
-    <$> o .: "endpointIdentifier"
-    <*> o .:? "pathToKey"
+instance FromJSON (RecordRequests T.Text) where
+  parseJSON = withObject "record requests" $ \o ->
+    MkRecordRequests
+    <$> o .: "name"
+    <*> o .:? "keyPath"
 
-instance ToJSON (CaptureRequest T.Text) where
+instance ToJSON (RecordRequests T.Text) where
   toJSON c = object
-    [ "endpointIdentifier" .= endpointIdentifier c
-    , "pathToKey" .= pathToKey c
+    [ "name" .= recordName c
+    , "keyPath" .= recordKeyPath c
     ]

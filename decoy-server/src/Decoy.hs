@@ -13,18 +13,18 @@ module Decoy
   , removeModifiers
   , withModifiers
   , reset
-    -- * Captured requests
-  , getCapturedRequests
-  , getCapturedRequestsByKey
-  , clearCapturedRequests
-  , clearAllCapturedRequests
+    -- * Recorded requests
+  , getRecordedRequests
+  , getRecordedRequestsByKey
+  , clearRecordedRequests
+  , clearAllRecordedRequests
     -- * Types
   , DecoyCtx(..)
   , LoggingOpt(..)
   , R.Router
   , module Rule
   , module Mod
-  , module CR
+  , module RR
   ) where
 
 import           Control.Concurrent (threadDelay)
@@ -62,7 +62,7 @@ import qualified System.Log.FastLogger as Log
 import qualified System.Log.FastLogger.Date as Date
 import qualified Text.Mustache as Stache
 
-import           Decoy.CapturedRequest as CR
+import           Decoy.RecordedRequest as RR
 import           Decoy.Modifier as Mod
 import qualified Decoy.Router as R
 import           Decoy.Rule as Rule
@@ -79,29 +79,29 @@ data DecoyCtx = DC
   , dcModifiers :: TVar (M.Map ModifierId ModifierWithId)
   , dcNextModifierId :: TVar ModifierId
   , dcRulesFiles :: [FilePath]
-  , dcCapturedRequests :: TVar (M.Map T.Text CapturedRequests)
+  , dcRecordedRequests :: TVar (M.Map T.Text RequestLog)
   }
 
--- | Requests captured for a single endpoint identifier.
-data CapturedRequests = MkCapturedRequests
-  { crsAll :: Seq.Seq CapturedRequest
-  , crsByKey :: M.Map T.Text IS.IntSet
-    -- ^ Indexes into 'crsAll'. Ascending order matches insertion order.
+-- | Requests recorded for a single recording name.
+data RequestLog = MkRequestLog
+  { rlAll :: Seq.Seq RecordedRequest
+  , rlByKey :: M.Map T.Text IS.IntSet
+    -- ^ Indexes into 'rlAll'. Ascending order matches insertion order.
   }
 
-emptyCapturedRequests :: CapturedRequests
-emptyCapturedRequests = MkCapturedRequests Seq.empty M.empty
+emptyRequestLog :: RequestLog
+emptyRequestLog = MkRequestLog Seq.empty M.empty
 
-addCapturedRequest :: [T.Text] -> CapturedRequest -> CapturedRequests -> CapturedRequests
-addCapturedRequest keys captured crs =
-  MkCapturedRequests
-    { crsAll = crsAll crs Seq.|> captured
-    , crsByKey = foldl' (\m k -> M.insertWith IS.union k (IS.singleton idx) m)
-                        (crsByKey crs)
+addToRequestLog :: [T.Text] -> RecordedRequest -> RequestLog -> RequestLog
+addToRequestLog keys recorded rl =
+  MkRequestLog
+    { rlAll = rlAll rl Seq.|> recorded
+    , rlByKey = foldl' (\m k -> M.insertWith IS.union k (IS.singleton idx) m)
+                        (rlByKey rl)
                         keys
     }
   where
-    idx = Seq.length (crsAll crs)
+    idx = Seq.length (rlAll rl)
 
 data Config = MkConfig
   { stdoutLogger :: Maybe Log.TimedFastLogger
@@ -286,7 +286,7 @@ initDecoyCtx rulesFiles = do
   initNextRuleId <- newTVarIO initRuleId
   initModifiers <- newTVarIO mempty
   initNextModifierId <- newTVarIO initModifierId
-  initCapturedRequests <- newTVarIO mempty
+  initRecordedRequests <- newTVarIO mempty
   let dc = DC
         { dcRouter = initRouter
         , dcRuleIds = initRuleIds
@@ -295,7 +295,7 @@ initDecoyCtx rulesFiles = do
         , dcRulesFiles = rulesFiles
         , dcFileCache = initFileCache
         , dcModifiers = initModifiers
-        , dcCapturedRequests = initCapturedRequests
+        , dcRecordedRequests = initRecordedRequests
         }
   void $ addRules dc rules
   pure dc
@@ -384,81 +384,81 @@ reset dc = do
     writeTVar (dcRuleIds dc) mempty
     writeTVar (dcModifiers dc) mempty
     writeTVar (dcRouter dc) R.emptyRouter
-    writeTVar (dcCapturedRequests dc) mempty
+    writeTVar (dcRecordedRequests dc) mempty
     void $ addRulesSTM dc rules
   modifyMVar_ (dcFileCache dc) . const $ pure mempty
 
--- | Get all captured requests for the given endpoint identifier, in the order
+-- | Get all recorded requests for the given recording name, in the order
 -- they were received.
 --
 -- @since 0.1.0.0
-getCapturedRequests :: DecoyCtx -> T.Text -> IO [CapturedRequest]
-getCapturedRequests dc ident =
-  maybe [] (toList . crsAll) . M.lookup ident <$> readTVarIO (dcCapturedRequests dc)
+getRecordedRequests :: DecoyCtx -> T.Text -> IO [RecordedRequest]
+getRecordedRequests dc ident =
+  maybe [] (toList . rlAll) . M.lookup ident <$> readTVarIO (dcRecordedRequests dc)
 
--- | Get the captured requests for the given endpoint identifier whose value
--- at the configured 'pathToKey' matches the given key, in the order they were
+-- | Get the recorded requests for the given recording name whose value
+-- at the configured 'recordKeyPath' matches the given key, in the order they were
 -- received.
 --
 -- @since 0.1.0.0
-getCapturedRequestsByKey :: DecoyCtx -> T.Text -> T.Text -> IO [CapturedRequest]
-getCapturedRequestsByKey dc ident key = do
-  captured <- readTVarIO (dcCapturedRequests dc)
+getRecordedRequestsByKey :: DecoyCtx -> T.Text -> T.Text -> IO [RecordedRequest]
+getRecordedRequestsByKey dc ident key = do
+  recorded <- readTVarIO (dcRecordedRequests dc)
   pure $ fold $ do
-    crs <- M.lookup ident captured
-    idxs <- M.lookup key (crsByKey crs)
-    pure $ mapMaybe (`Seq.lookup` crsAll crs) (IS.toAscList idxs)
+    rl <- M.lookup ident recorded
+    idxs <- M.lookup key (rlByKey rl)
+    pure $ mapMaybe (`Seq.lookup` rlAll rl) (IS.toAscList idxs)
 
--- | Discard all captured requests for the given endpoint identifier.
+-- | Discard all recorded requests for the given recording name.
 --
 -- @since 0.1.0.0
-clearCapturedRequests :: DecoyCtx -> T.Text -> IO ()
-clearCapturedRequests dc ident =
-  atomically . modifyTVar' (dcCapturedRequests dc) $ M.delete ident
+clearRecordedRequests :: DecoyCtx -> T.Text -> IO ()
+clearRecordedRequests dc ident =
+  atomically . modifyTVar' (dcRecordedRequests dc) $ M.delete ident
 
--- | Discard all captured requests for every endpoint identifier.
+-- | Discard all recorded requests for every recording name.
 --
 -- @since 0.1.0.0
-clearAllCapturedRequests :: DecoyCtx -> IO ()
-clearAllCapturedRequests dc = atomically $ writeTVar (dcCapturedRequests dc) mempty
+clearAllRecordedRequests :: DecoyCtx -> IO ()
+clearAllRecordedRequests dc = atomically $ writeTVar (dcRecordedRequests dc) mempty
 
-captureRequestSTM
+recordRequestSTM
   :: DecoyCtx
-  -> CaptureRequest [JP.JSONPathElement]
-  -> CapturedRequest
+  -> RecordRequests [JP.JSONPathElement]
+  -> RecordedRequest
   -> STM ()
-captureRequestSTM dc capture capturedLazy = do
-  -- Fully evaluate so that captures don't retain the original request
-  captured <- pure $!! capturedLazy
-  let keys = case pathToKey capture of
+recordRequestSTM dc record recordedLazy = do
+  -- Fully evaluate so that recordings don't retain the original request
+  recorded <- pure $!! recordedLazy
+  let keys = case recordKeyPath record of
         Nothing -> []
-        Just path -> valueToKey <$> JP.executeJSONPath path (Aeson.toJSON captured)
-  modifyTVar' (dcCapturedRequests dc) $
+        Just path -> valueToKey <$> JP.executeJSONPath path (Aeson.toJSON recorded)
+  modifyTVar' (dcRecordedRequests dc) $
     M.alter
-      (Just . addCapturedRequest keys captured . fromMaybe emptyCapturedRequests)
-      (endpointIdentifier capture)
+      (Just . addToRequestLog keys recorded . fromMaybe emptyRequestLog)
+      (recordName record)
   where
     valueToKey (Aeson.String t) = t
     valueToKey other = TE.decodeUtf8Lenient . LBS.toStrict $ Aeson.encode other
 
-mkCapturedRequest
+mkRecordedRequest
   :: Wai.Request
   -> R.QueryParams
   -> LBS.ByteString
   -> Maybe Aeson.Value
   -> M.Map T.Text T.Text
-  -> CapturedRequest
-mkCapturedRequest req queryMap rawBody mReqJson pathParams =
-  MkCapturedRequest
-    { crMethod = TE.decodeUtf8Lenient $ Wai.requestMethod req
-    , crPath = TE.decodeUtf8Lenient $ Wai.rawPathInfo req
-    , crPathParams = pathParams
-    , crQuery = queryMap
-    , crHeaders = M.fromListWith (\new old -> old <> ", " <> new)
+  -> RecordedRequest
+mkRecordedRequest req queryMap rawBody mReqJson pathParams =
+  MkRecordedRequest
+    { rrMethod = TE.decodeUtf8Lenient $ Wai.requestMethod req
+    , rrPath = TE.decodeUtf8Lenient $ Wai.rawPathInfo req
+    , rrPathParams = pathParams
+    , rrQuery = queryMap
+    , rrHeaders = M.fromListWith (\new old -> old <> ", " <> new)
         [ (TE.decodeUtf8Lenient $ CI.foldedCase name, TE.decodeUtf8Lenient val)
         | (name, val) <- Wai.requestHeaders req
         ]
-    , crBody = case mReqJson of
+    , rrBody = case mReqJson of
         Just json -> json
         Nothing
           | LBS.null rawBody -> Aeson.Null
@@ -563,21 +563,21 @@ app cfg dc req respHandler = do
       logVerboseInfo cfg "Server reset"
       respHandler $ Wai.responseLBS Http.ok200 [] "server reset"
 
-    ["_captured-requests", ident] ->
-      respHandler . jsonResponse =<< getCapturedRequests dc ident
+    ["_recorded-requests", ident] ->
+      respHandler . jsonResponse =<< getRecordedRequests dc ident
 
-    ["_captured-requests", ident, key] ->
-      respHandler . jsonResponse =<< getCapturedRequestsByKey dc ident key
+    ["_recorded-requests", ident, key] ->
+      respHandler . jsonResponse =<< getRecordedRequestsByKey dc ident key
 
-    ["_clear-captured-requests"] -> do
-      clearAllCapturedRequests dc
-      logVerboseInfo cfg "Cleared all captured requests"
-      respHandler $ Wai.responseLBS Http.ok200 [] "Captured requests cleared"
+    ["_clear-recorded-requests"] -> do
+      clearAllRecordedRequests dc
+      logVerboseInfo cfg "Cleared all recorded requests"
+      respHandler $ Wai.responseLBS Http.ok200 [] "Recorded requests cleared"
 
-    ["_clear-captured-requests", ident] -> do
-      clearCapturedRequests dc ident
-      logVerboseInfo cfg $ "Cleared captured requests: " <> Log.toLogStr ident
-      respHandler $ Wai.responseLBS Http.ok200 [] "Captured requests cleared"
+    ["_clear-recorded-requests", ident] -> do
+      clearRecordedRequests dc ident
+      logVerboseInfo cfg $ "Cleared recorded requests: " <> Log.toLogStr ident
+      respHandler $ Wai.responseLBS Http.ok200 [] "Recorded requests cleared"
 
     _ -> do
       -- Requests to user routes aren't rejected if their body isn't valid
@@ -595,7 +595,7 @@ app cfg dc req respHandler = do
             , R.riHeaders = reqHeaders
             , R.riMethod = reqMethod
             }
-      -- Match rules and modifiers and capture the request in a single
+      -- Match rules and modifiers and record the request in a single
       -- transaction so that the request observes a consistent server state.
       mMatched <- atomically $ do
         router <- readTVar $ dcRouter dc
@@ -605,14 +605,14 @@ app cfg dc req respHandler = do
                 filter
                   (matchModifier (R.matchedRuleId matched) reqInfo reqPath)
                   (M.elems modifiers)
-              ruleCapture =
-                [ (capture, R.pathParams matched)
-                | Just capture <- [R.captureRequest matched]
+              ruleRecording =
+                [ (record, R.pathParams matched)
+                | Just record <- [R.recordRequests matched]
                 ]
-          for_ (ruleCapture <> modifierCaptures reqPath matchedModifiers) $
-            \(capture, pathParams) ->
-              captureRequestSTM dc capture $
-                mkCapturedRequest req queryMap reqBodyBS mReqJson pathParams
+          for_ (ruleRecording <> modifierRecordings reqPath matchedModifiers) $
+            \(record, pathParams) ->
+              recordRequestSTM dc record $
+                mkRecordedRequest req queryMap reqBodyBS mReqJson pathParams
           pure (matched, matchedModifiers)
       respHandler =<<
         case mMatched of
@@ -734,16 +734,16 @@ handleMatchedEndpoint cfg logSuccess queryParams mReqJson fileCacheMVar
 allHttpStatuses :: M.Map Int Http.Status
 allHttpStatuses = M.fromList $ (\x -> (Http.statusCode x, x)) <$> [minBound .. maxBound]
 
--- | Captures specified by the request matchers of matched modifiers, paired
+-- | Recordings specified by the request matchers of matched modifiers, paired
 -- with the path params extracted using each modifier's path.
-modifierCaptures
+modifierRecordings
   :: [T.Text]
   -> [ModifierWithId]
-  -> [(CaptureRequest [JP.JSONPathElement], M.Map T.Text T.Text)]
-modifierCaptures path modifiers =
-  [ (capture, R.pathParamsFor (reqPath req) path)
+  -> [(RecordRequests [JP.JSONPathElement], M.Map T.Text T.Text)]
+modifierRecordings path modifiers =
+  [ (record, R.pathParamsFor (reqPath req) path)
   | MkModifier { matcher = ByRequest req } <- modifiers
-  , Just capture <- [reqCaptureRequest req]
+  , Just record <- [reqRecordRequests req]
   ]
 
 matchModifier

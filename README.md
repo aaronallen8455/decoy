@@ -42,7 +42,7 @@ takes as the request body either an array of rule IDs or a single rule ID. IDs
 are never reused, so a stale ID can't remove a different rule.
 
 The server can be reset to its initial state by hitting the `_reset` endpoint.
-This removes all rules and modifiers, reloads the rules files, clears captured
+This removes all rules and modifiers, reloads the rules files, clears recorded
 requests, and reloads any cached template files.
 
 ### Matching
@@ -51,7 +51,7 @@ requests, and reloads any cached template files.
   a matching `type/*`, also match.
 - Request methods are matched case-insensitively.
 - If a query param is repeated, a query rule matches if any of its values
-  match. Templates and captured requests use the first value.
+  match. Templates and recorded requests use the first value.
 - If a request's `Content-Type` contains `json` but its body isn't valid JSON,
   the body is treated as non-JSON: body rules with a `jsonPathOpts` won't match
   it.
@@ -77,19 +77,19 @@ The `matcher` is either `{"type": "request", "value": <request>}`, where
 rule with that ID. Modifiers only apply to JSON responses; if a patch can't be
 applied, the unmodified response is returned and an error is logged.
 
-### Capturing requests
-A rule's `request` object can include a `captureRequest` field so that requests
+### Recording requests
+A rule's `request` object can include a `recordRequests` field so that requests
 matching that rule are retained, allowing tests to assert against them:
 
 ```json
-"captureRequest": { "endpointIdentifier": "createUser", "pathToKey": "$.body.userId" }
+"recordRequests": { "name": "createUser", "keyPath": "$.body.userId" }
 ```
 
-Modifiers that use a `request` matcher can also specify `captureRequest`, in
-which case requests that the modifier is applied to are captured. Path params
+Modifiers that use a `request` matcher can also specify `recordRequests`, in
+which case requests that the modifier is applied to are recorded. Path params
 are named according to the modifier's path.
 
-Each captured request is a JSON object of the form:
+Each recorded request is a JSON object of the form:
 
 ```json
 {
@@ -107,24 +107,24 @@ Header names are lowercased and values of repeated headers are joined with
 `json` and the body is valid JSON; otherwise they are represented as JSON
 strings, or `null` if empty.
 
-- `GET _captured-requests/<endpointIdentifier>` returns a JSON array of all
-  requests captured under that identifier, in the order they were received.
-- `GET _captured-requests/<endpointIdentifier>/<key>` returns only the requests
-  whose value at `pathToKey` equals `<key>`. `pathToKey` is a JSON path into
-  the captured request object above, e.g. `$.body.userId` or `$.query.id`.
+- `GET _recorded-requests/<name>` returns a JSON array of all
+  requests recorded under that name, in the order they were received.
+- `GET _recorded-requests/<name>/<key>` returns only the requests
+  whose value at `keyPath` equals `<key>`. `keyPath` is a JSON path into
+  the recorded request object above, e.g. `$.body.userId` or `$.query.id`.
   Non-string values are matched by their JSON encoding (e.g. `5` or `true`). If
   the path matches multiple values, the request is retrievable by each of them.
 
-Captured requests are retained until cleared:
+Recorded requests are retained until cleared:
 
-- `_clear-captured-requests/<endpointIdentifier>` clears the requests captured
-  under that identifier.
-- `_clear-captured-requests` clears all captured requests.
-- Resetting the server also clears all captured requests.
+- `_clear-recorded-requests/<name>` clears the requests recorded
+  under that name.
+- `_clear-recorded-requests` clears all recorded requests.
+- Resetting the server also clears all recorded requests.
 
-Clearing captured requests doesn't affect rules or modifiers. Library users can
-use `getCapturedRequests`, `getCapturedRequestsByKey`, `clearCapturedRequests`,
-and `clearAllCapturedRequests`.
+Clearing recorded requests doesn't affect rules or modifiers. Library users can
+use `getRecordedRequests`, `getRecordedRequestsByKey`, `clearRecordedRequests`,
+and `clearAllRecordedRequests`.
 
 ## Rule specification
 The [JSON schema](https://json-schema.org) for the rule specification object

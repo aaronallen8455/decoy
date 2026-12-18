@@ -41,25 +41,25 @@
           "items": { "$ref": "#/$defs/bodyRule" },
           "description": ""
         },
-        "captureRequest": {
-          "oneOf": [{ "$ref": "#/$defs/captureRequest" }, { "type": "null" }],
+        "recordRequests": {
+          "oneOf": [{ "$ref": "#/$defs/recordRequests" }, { "type": "null" }],
           "description": "If specified, requests matching this rule are retained so they can be retrieved later."
         }
       }
     },
-    "captureRequest": {
-      "title": "CaptureRequest",
+    "recordRequests": {
+      "title": "RecordRequests",
       "type": "object",
-      "description": "Retains requests matching a rule. Retrieve them with GET '_captured-requests/<endpointIdentifier>' or '_captured-requests/<endpointIdentifier>/<key>' and clear them with '_clear-captured-requests/<endpointIdentifier>' or '_clear-captured-requests'. Each captured request is an object with 'method', 'path', 'pathParams', 'query', 'headers', and 'body' fields.",
-      "required": ["endpointIdentifier"],
+      "description": "Retains requests matching a rule. Retrieve them with GET '_recorded-requests/<name>' or '_recorded-requests/<name>/<key>' and clear them with '_clear-recorded-requests/<name>' or '_clear-recorded-requests'. Each recorded request is an object with 'method', 'path', 'pathParams', 'query', 'headers', and 'body' fields.",
+      "required": ["name"],
       "properties": {
-        "endpointIdentifier": {
+        "name": {
           "type": "string",
-          "description": "Identifier used to retrieve the captured requests"
+          "description": "Name used to retrieve the recorded requests"
         },
-        "pathToKey": {
+        "keyPath": {
           "type": ["string", "null"],
-          "description": "A JSON path into the captured request object, e.g. '$.body.userId' or '$.query.id'. The value(s) found at this path are used as lookup keys for retrieving specific captured requests."
+          "description": "A JSON path into the recorded request object, e.g. '$.body.userId' or '$.query.id'. The value(s) found at this path are used as lookup keys for retrieving specific recorded requests."
         }
       }
     },

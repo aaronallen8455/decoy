@@ -33,8 +33,8 @@ import           Decoy.Rule
 --
 -- The JSON patch functionality comes from the `aeson-diff` package.
 --
--- If a 'ByRequest' matcher specifies 'reqCaptureRequest', requests that the
--- modifier is applied to are captured. Path params in the captured request
+-- If a 'ByRequest' matcher specifies 'reqRecordRequests', requests that the
+-- modifier is applied to are recorded. Path params in the recorded request
 -- are named according to the modifier's path.
 --
 -- @since 0.1.0.0

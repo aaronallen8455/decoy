@@ -42,10 +42,10 @@ tests dc = testGroup "Tests"
   , testCase "Empty component" emptyComponent
   , testCase "Header rules" headerMatch
   , testCase "Rules file" rulesFile
-  , testCase "Capture request via request" captureRequestByRequest
-  , testCase "Capture request via API" (captureRequestByApi dc)
-  , testCase "Clear captured requests" (clearCaptured dc)
-  , testCase "Capture via modifier" (captureViaModifier dc)
+  , testCase "Record request via request" recordRequestsByRequest
+  , testCase "Record request via API" (recordRequestsByApi dc)
+  , testCase "Clear recorded requests" (clearRecorded dc)
+  , testCase "Record via modifier" (recordViaModifier dc)
   , testCase "Accept header negotiation" acceptNegotiation
   , testCase "Invalid rules are rejected" invalidRules
   , testCase "no_body without body field" noBodyField
@@ -271,10 +271,10 @@ rulesFile = do
   resp <- httpBS "GET http://localhost:9000/path/of/righteousness"
   getResponseBody resp @?= "hey"
 
-captureRequestByRequest :: Assertion
-captureRequestByRequest = do
-  let rule = setCaptureRequest (MkCaptureRequest "capture1" (Just "$.body.id"))
-           . mkRuleSpec "capture/:param" $ Template "captured"
+recordRequestsByRequest :: Assertion
+recordRequestsByRequest = do
+  let rule = setRecordRequests (MkRecordRequests "record1" (Just "$.body.id"))
+           . mkRuleSpec "record/:param" $ Template "recorded"
   _ <- httpNoBody (setRequestBodyJSON [rule] "POST http://localhost:9000/_add-rules")
   let bodies =
         [ [aesonQQ| {id: "a", n: 1} |]
@@ -286,61 +286,61 @@ captureRequestByRequest = do
     httpNoBody
       . addRequestHeader "X-Test" "one"
       . addRequestHeader "x-test" "two"
-      $ setRequestBodyJSON b "POST http://localhost:9000/capture/foo?q=1&flag"
-  allResp <- httpJSON "GET http://localhost:9000/_captured-requests/capture1"
-  let captured = getResponseBody allResp
-  map crBody captured @?= bodies
-  case captured of
-    cr : _ -> do
-      crMethod cr @?= "POST"
-      crPath cr @?= "/capture/foo"
-      crPathParams cr @?= M.fromList [("param", "foo")]
-      crQuery cr @?= M.fromList [("q", Just "1"), ("flag", Nothing)]
-      M.lookup "x-test" (crHeaders cr) @?= Just "one, two"
-    [] -> assertFailure "no captured requests"
-  keyResp <- httpJSON "GET http://localhost:9000/_captured-requests/capture1/a"
-  map crBody (getResponseBody keyResp) @?= [bodies !! 0, bodies !! 2]
-  missingResp <- httpJSON "GET http://localhost:9000/_captured-requests/capture1/zzz"
-  getResponseBody missingResp @?= ([] :: [CapturedRequest])
-  unknownResp <- httpJSON "GET http://localhost:9000/_captured-requests/unknown"
-  getResponseBody unknownResp @?= ([] :: [CapturedRequest])
+      $ setRequestBodyJSON b "POST http://localhost:9000/record/foo?q=1&flag"
+  allResp <- httpJSON "GET http://localhost:9000/_recorded-requests/record1"
+  let recorded = getResponseBody allResp
+  map rrBody recorded @?= bodies
+  case recorded of
+    rr : _ -> do
+      rrMethod rr @?= "POST"
+      rrPath rr @?= "/record/foo"
+      rrPathParams rr @?= M.fromList [("param", "foo")]
+      rrQuery rr @?= M.fromList [("q", Just "1"), ("flag", Nothing)]
+      M.lookup "x-test" (rrHeaders rr) @?= Just "one, two"
+    [] -> assertFailure "no recorded requests"
+  keyResp <- httpJSON "GET http://localhost:9000/_recorded-requests/record1/a"
+  map rrBody (getResponseBody keyResp) @?= [bodies !! 0, bodies !! 2]
+  missingResp <- httpJSON "GET http://localhost:9000/_recorded-requests/record1/zzz"
+  getResponseBody missingResp @?= ([] :: [RecordedRequest])
+  unknownResp <- httpJSON "GET http://localhost:9000/_recorded-requests/unknown"
+  getResponseBody unknownResp @?= ([] :: [RecordedRequest])
 
-captureRequestByApi :: DecoyCtx -> Assertion
-captureRequestByApi dc = do
+recordRequestsByApi :: DecoyCtx -> Assertion
+recordRequestsByApi dc = do
   let rule = fromRight undefined . compileRule
-           . setCaptureRequest (MkCaptureRequest "capture2" (Just "$.body.items[*].id"))
-           . mkRuleSpec "capture/body2" $ Template "captured"
+           . setRecordRequests (MkRecordRequests "record2" (Just "$.body.items[*].id"))
+           . mkRuleSpec "record/body2" $ Template "recorded"
       queryRule = fromRight undefined . compileRule
-           . setCaptureRequest (MkCaptureRequest "capture3" (Just "$.query.id"))
-           . mkRuleSpec "capture/query" $ Template "captured"
+           . setRecordRequests (MkRecordRequests "record3" (Just "$.query.id"))
+           . mkRuleSpec "record/query" $ Template "recorded"
   _ <- addRules dc [rule, queryRule]
   let body1 = [aesonQQ| {items: [{id: 1}, {id: 2}]} |]
       body2 = [aesonQQ| {items: [{id: 2}]} |]
   for_ [body1, body2] $ \b ->
-    httpNoBody (setRequestBodyJSON b "POST http://localhost:9000/capture/body2")
+    httpNoBody (setRequestBodyJSON b "POST http://localhost:9000/record/body2")
   -- Not parsed as JSON without a JSON Content-Type
   let rawJson = "{\"items\":[{\"id\":1}]}"
-  _ <- httpNoBody (setRequestBodyLBS rawJson "POST http://localhost:9000/capture/body2")
-  allReqs <- getCapturedRequests dc "capture2"
-  map crBody allReqs @?= [body1, body2, Aeson.String "{\"items\":[{\"id\":1}]}"]
-  byKey1 <- getCapturedRequestsByKey dc "capture2" "1"
-  map crBody byKey1 @?= [body1]
-  byKey2 <- getCapturedRequestsByKey dc "capture2" "2"
-  map crBody byKey2 @?= [body1, body2]
+  _ <- httpNoBody (setRequestBodyLBS rawJson "POST http://localhost:9000/record/body2")
+  allReqs <- getRecordedRequests dc "record2"
+  map rrBody allReqs @?= [body1, body2, Aeson.String "{\"items\":[{\"id\":1}]}"]
+  byKey1 <- getRecordedRequestsByKey dc "record2" "1"
+  map rrBody byKey1 @?= [body1]
+  byKey2 <- getRecordedRequestsByKey dc "record2" "2"
+  map rrBody byKey2 @?= [body1, body2]
 
   for_ ["x", "y", "x"] $ \i ->
     httpNoBody . setRequestQueryString [("id", Just i)]
-      $ "GET http://localhost:9000/capture/query"
-  byQuery <- getCapturedRequestsByKey dc "capture3" "x"
+      $ "GET http://localhost:9000/record/query"
+  byQuery <- getRecordedRequestsByKey dc "record3" "x"
   length byQuery @?= 2
-  map crBody byQuery @?= [Aeson.Null, Aeson.Null]
+  map rrBody byQuery @?= [Aeson.Null, Aeson.Null]
 
-clearCaptured :: DecoyCtx -> Assertion
-clearCaptured dc = do
+clearRecorded :: DecoyCtx -> Assertion
+clearRecorded dc = do
   let rules = fromRight undefined $ traverse compileRule
-        [ setCaptureRequest (MkCaptureRequest "clear1" (Just "$.query.id"))
+        [ setRecordRequests (MkRecordRequests "clear1" (Just "$.query.id"))
             . mkRuleSpec "clear/one" $ Template "ok"
-        , setCaptureRequest (MkCaptureRequest "clear2" Nothing)
+        , setRecordRequests (MkRecordRequests "clear2" Nothing)
             . mkRuleSpec "clear/two" $ Template "ok"
         ]
       hitBoth = do
@@ -348,37 +348,37 @@ clearCaptured dc = do
         _ <- httpNoBody "GET http://localhost:9000/clear/two"
         pure ()
       counts = do
-        c1 <- length <$> getCapturedRequests dc "clear1"
-        k1 <- length <$> getCapturedRequestsByKey dc "clear1" "x"
-        c2 <- length <$> getCapturedRequests dc "clear2"
+        c1 <- length <$> getRecordedRequests dc "clear1"
+        k1 <- length <$> getRecordedRequestsByKey dc "clear1" "x"
+        c2 <- length <$> getRecordedRequests dc "clear2"
         pure (c1, k1, c2)
   _ <- addRules dc rules
   hitBoth
-  _ <- httpNoBody "POST http://localhost:9000/_clear-captured-requests/clear1"
+  _ <- httpNoBody "POST http://localhost:9000/_clear-recorded-requests/clear1"
   counts >>= (@?= (0, 0, 1))
 
   hitBoth
-  clearCapturedRequests dc "clear2"
+  clearRecordedRequests dc "clear2"
   counts >>= (@?= (1, 1, 0))
 
   hitBoth
-  _ <- httpNoBody "POST http://localhost:9000/_clear-captured-requests"
+  _ <- httpNoBody "POST http://localhost:9000/_clear-recorded-requests"
   counts >>= (@?= (0, 0, 0))
 
   hitBoth
-  clearAllCapturedRequests dc
+  clearAllRecordedRequests dc
   counts >>= (@?= (0, 0, 0))
 
-  -- Capturing still works after clearing
+  -- Recording still works after clearing
   hitBoth
   counts >>= (@?= (1, 1, 1))
 
-captureViaModifier :: DecoyCtx -> Assertion
-captureViaModifier dc = do
+recordViaModifier :: DecoyCtx -> Assertion
+recordViaModifier dc = do
   let ruleSpec = mkRuleSpec "modcap/:ruleParam" $ Template "{\"foo\":true}"
       rule = fromRight undefined $ compileRule ruleSpec
       modReq = (mkRequestSpec "modcap/:modParam")
-        { reqCaptureRequest = Just (MkCaptureRequest "modcap" (Just "$.pathParams.modParam")) }
+        { reqRecordRequests = Just (MkRecordRequests "modcap" (Just "$.pathParams.modParam")) }
       modifier = fromRight undefined . compileModifier
         $ mkModifierSpec (ByRequest modReq) (Patch [Add (Pointer [OKey "bar"]) (Aeson.Bool True)])
   _ <- addRules dc [rule]
@@ -386,15 +386,15 @@ captureViaModifier dc = do
   resp <- httpBS "GET http://localhost:9000/modcap/abc"
   getResponseBody resp @?= "{\"bar\":true,\"foo\":true}"
   _ <- httpNoBody "GET http://localhost:9000/modcap/def"
-  captured <- getCapturedRequests dc "modcap"
-  map crPathParams captured @?= [M.fromList [("modParam", "abc")], M.fromList [("modParam", "def")]]
-  byKey <- getCapturedRequestsByKey dc "modcap" "abc"
-  map crPath byKey @?= ["/modcap/abc"]
+  recorded <- getRecordedRequests dc "modcap"
+  map rrPathParams recorded @?= [M.fromList [("modParam", "abc")], M.fromList [("modParam", "def")]]
+  byKey <- getRecordedRequestsByKey dc "modcap" "abc"
+  map rrPath byKey @?= ["/modcap/abc"]
 
-  -- No longer captured once the modifier is removed
+  -- No longer recorded once the modifier is removed
   removeModifiers dc [modId]
   _ <- httpNoBody "GET http://localhost:9000/modcap/ghi"
-  length <$> getCapturedRequests dc "modcap" >>= (@?= 2)
+  length <$> getRecordedRequests dc "modcap" >>= (@?= 2)
 
 addRulesRaw :: LBS8.ByteString -> IO (Network.HTTP.Simple.Response LBS8.ByteString)
 addRulesRaw body =
@@ -447,15 +447,15 @@ idsNotReused = do
 
 malformedJson :: Assertion
 malformedJson = do
-  let rule = setCaptureRequest (MkCaptureRequest "malformed" Nothing)
+  let rule = setRecordRequests (MkRecordRequests "malformed" Nothing)
            . mkRuleSpec "malformed/json" $ Template "ok"
   _ <- httpNoBody (setRequestBodyJSON [rule] "POST http://localhost:9000/_add-rules")
   resp <- httpBS
     . setRequestHeader H.hContentType ["application/json"]
     $ setRequestBodyLBS "{bad" "POST http://localhost:9000/malformed/json"
   getResponseBody resp @?= "ok"
-  captured <- getResponseBody <$> httpJSON "GET http://localhost:9000/_captured-requests/malformed"
-  map crBody captured @?= [Aeson.String "{bad"]
+  recorded <- getResponseBody <$> httpJSON "GET http://localhost:9000/_recorded-requests/malformed"
+  map rrBody recorded @?= [Aeson.String "{bad"]
 
 removeSingleId :: Assertion
 removeSingleId = do
@@ -494,7 +494,7 @@ resetServer = do
   flip finally (removeFile resetRulesFile >> removeFile templateFile) $
     withDecoyServer 9001 [resetRulesFile] NoLogging $ \dc -> do
       let rule = fromRight undefined . compileRule
-               . setCaptureRequest (MkCaptureRequest "reset" Nothing)
+               . setRecordRequests (MkRecordRequests "reset" Nothing)
                . mkRuleSpec "added/rule" $ Template "{}"
       [rId] <- map ruleId <$> addRules dc [rule]
       _ <- httpNoBody "GET http://localhost:9001/added/rule"
@@ -505,7 +505,7 @@ resetServer = do
       resp <- httpNoBody "GET http://localhost:9001/_reset"
       getResponseStatusCode resp @?= 200
 
-      getCapturedRequests dc "reset" >>= (@?= [])
+      getRecordedRequests dc "reset" >>= (@?= [])
       addedResp <- httpBS "GET http://localhost:9001/added/rule"
       getResponseStatusCode addedResp @?= 404
       fileResp2 <- httpBS "GET http://localhost:9001/from/file"

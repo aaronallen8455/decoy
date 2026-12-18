@@ -23,7 +23,7 @@ library
     import:           warnings
     import:           extensions
     exposed-modules:  Decoy.Types
-                      Decoy.CapturedRequest
+                      Decoy.RecordedRequest
                       Decoy.Rule
                       Decoy.Modifier
     build-depends:    base >=4.15.0.0,
